@@ -1,0 +1,181 @@
+diff --git a/rust/automerge/src/automerge.rs b/rust/automerge/src/automerge.rs
+--- a/rust/automerge/src/automerge.rs
++++ b/rust/automerge/src/automerge.rs
+@@ -1934,7 +1934,18 @@
+     ) -> Result<MarkSet, AutomergeError> {
+         let obj = self.exid_to_obj(obj.as_ref())?;
+         let mut iter = self.ops.top_ops(&obj.id, clock).marks();
+-        iter.nth(index);
++        if obj.typ == ObjType::Text {
++            // Text offsets use the document encoding, as in calculate_marks_slow.
++            let mut end = 0;
++            for op in iter.by_ref() {
++                end += op.width(SequenceType::Text, self.text_encoding());
++                if end > index {
++                    break;
++                }
++            }
++        } else {
++            iter.nth(index);
++        }
+         match iter.get_marks() {
+             Some(arc) => Ok(arc.as_ref().clone().without_unmarks()),
+             None => Ok(MarkSet::default()),
+diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
+--- a/rust/automerge/src/text_diff.rs
++++ b/rust/automerge/src/text_diff.rs
+@@ -170,8 +170,8 @@
+     new_spans: &[Span],
+     config: &crate::marks::UpdateSpansConfig,
+ ) -> Result<(), crate::AutomergeError> {
+-    // Collect all marks that should exist after the update
+-    let mut new_marks = Vec::new();
++    // A single mark may span several text runs. Coalesce them as marks_for does.
++    let mut acc = crate::marks::MarkAccumulator::default();
+     let mut idx = 0;
+     for span in new_spans {
+         match span {
+@@ -182,14 +182,7 @@
+                 let text_width = doc.text_encoding().width(text);
+
+                 if let Some(mark_set) = marks {
+-                    for (mark_name, mark_value) in mark_set.iter() {
+-                        new_marks.push((
+-                            mark_name.to_string(),
+-                            mark_value.clone(),
+-                            idx,
+-                            idx + text_width,
+-                        ));
+-                    }
++                    acc.add(idx, text_width, mark_set);
+                 }
+
+                 idx += text_width;
+@@ -197,17 +190,13 @@
+         }
+     }
+
+-    // Get current marks on the text
++    let new_marks: Vec<_> = acc.into_iter().collect();
+     let current_marks = doc.marks_for(text_obj, None)?;
+
+     // Determine which marks to remove (those not in the new set)
+     let mut marks_to_remove = Vec::new();
+     for mark in current_marks {
+-        let should_keep = new_marks.iter().any(|(name, value, start, end)| {
+-            name == mark.name && value == &mark.value && *start == mark.start && *end == mark.end
+-        });
+-
+-        if !should_keep {
++        if !new_marks.contains(&mark) {
+             marks_to_remove.push(mark);
+         }
+     }
+@@ -226,20 +215,14 @@
+     }
+
+     // Add new marks that don't already exist
+-    for (mark_name, mark_value, start, end) in new_marks {
+-        let already_exists = doc.marks_for(text_obj, None)?.iter().any(|m| {
+-            m.name == mark_name && m.value == mark_value && m.start == start && m.end == end
+-        });
+-
+-        if !already_exists {
++    for mark in new_marks {
++        if !doc.marks_for(text_obj, None)?.contains(&mark) {
+             let expand = config
+                 .per_mark_expands
+-                .get(&mark_name)
++                .get(mark.name.as_str())
+                 .copied()
+                 .unwrap_or(config.default_expand);
+
+-            let mark = crate::marks::Mark::new(mark_name, mark_value, start, end);
+-
+             tx.mark(doc, patch_log, text_obj, mark, expand)?;
+         }
+     }
+@@ -269,6 +252,21 @@
+             BlockOrGrapheme::Block(_) => 1,
+             BlockOrGrapheme::Grapheme(g) => encoding.width(g),
+         }
++    }
++}
++
++impl BlockDiffHook<'_> {
++    fn delete_grapheme(&mut self, text: &str) -> Result<(), crate::AutomergeError> {
++        // A diff item can contain several scalar operations (CRLF, ZWJ, accents).
++        let width = self.doc.text_encoding().width(text);
++        self.tx.splice_text(
++            self.doc,
++            self.patch_log,
++            self.obj,
++            self.idx,
++            width as isize,
++            "",
++        )
+     }
+ }
+
+@@ -299,9 +297,8 @@
+                     self.tx
+                         .join_block(self.doc, self.patch_log, self.obj, self.idx)?;
+                 }
+-                BlockOrGrapheme::Grapheme(_) => {
+-                    self.tx
+-                        .delete(self.doc, self.patch_log, self.obj, self.idx)?;
++                BlockOrGrapheme::Grapheme(g) => {
++                    self.delete_grapheme(g)?;
+                 }
+             }
+         }
+@@ -390,9 +387,8 @@
+                             .join_block(self.doc, self.patch_log, self.obj, self.idx)?;
+                         old_idx += 1;
+                     }
+-                    BlockOrGrapheme::Grapheme(_) => {
+-                        self.tx
+-                            .delete(self.doc, self.patch_log, self.obj, self.idx)?;
++                    BlockOrGrapheme::Grapheme(g) => {
++                        self.delete_grapheme(g)?;
+                         old_idx += 1;
+                     }
+                 },
+@@ -405,10 +401,9 @@
+                         old_idx += 1;
+                         new_idx += 1;
+                     }
+-                    (BlockOrGrapheme::Grapheme(_g1), BlockOrGrapheme::Grapheme(g2)) => {
++                    (BlockOrGrapheme::Grapheme(g), BlockOrGrapheme::Grapheme(g2)) => {
++                        self.delete_grapheme(g)?;
+                         self.tx
+-                            .delete(self.doc, self.patch_log, self.obj, self.idx)?;
+-                        self.tx
+                             .splice_text(self.doc, self.patch_log, self.obj, self.idx, 0, g2)?;
+                         self.idx += self.doc.text_encoding().width(g2);
+                         old_idx += 1;
+@@ -423,9 +418,8 @@
+                         old_idx += 1;
+                         new_idx += 1;
+                     }
+-                    (BlockOrGrapheme::Grapheme(_g1), BlockOrGrapheme::Block(b2)) => {
+-                        self.tx
+-                            .delete(self.doc, self.patch_log, self.obj, self.idx)?;
++                    (BlockOrGrapheme::Grapheme(g), BlockOrGrapheme::Block(b2)) => {
++                        self.delete_grapheme(g)?;
+                         split_block(self.doc, self.tx, self.patch_log, self.obj, self.idx, b2)?;
+                         self.idx += 1;
+                         old_idx += 1;
+diff --git a/rust/automerge/src/transaction/inner.rs b/rust/automerge/src/transaction/inner.rs
+--- a/rust/automerge/src/transaction/inner.rs
++++ b/rust/automerge/src/transaction/inner.rs
+@@ -1194,7 +1194,8 @@
+                 }
+             }
+         }
+-        for i in (0..to_delete).rev() {
++        let new_len = new_value.len();
++        for i in (new_len..new_len + to_delete).rev() {
+             self.delete(doc, patch_log, list, Prop::Seq(i))?;
+         }
+         Ok(())

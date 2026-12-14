@@ -1,6 +1,7 @@
 (ns co.multiply.rattrapante-collaboration-test
   (:require [clojure.test :refer [deftest is]]
-    [co.multiply.rattrapante :as r]))
+    [co.multiply.rattrapante :as r]
+    [co.multiply.rattrapante.interop :as i]))
 
 
 (defn- connection
@@ -22,9 +23,9 @@
 (deftest humans-and-model-through-two-server-replicas
   (let [seed (r/create)]
     (r/with-change [tx seed]
-      (let [body (r/put-object! tx r/root "body" :text)]
+      (let [body (r/put! tx "body" (r/text-value))]
         (r/splice-text! tx body 0 0 "hello world"))
-      (r/put! tx r/root "edits" (r/counter 0)))
+      (r/put! tx "edits" (r/counter 0)))
     (let [baseline (r/heads seed)
           snapshot (r/save seed)
           [alice bob model server-a server-b] (repeatedly 5 #(r/load snapshot))
@@ -33,16 +34,16 @@
           model-connection (connection model server-a)]
       ;; Everyone edits the version they read, before receiving anyone else's edit.
       (r/with-change [tx alice]
-        (r/splice-text! tx (r/get tx r/root "body") 0 0 "Hi: ")
-        (r/increment! tx r/root "edits" 1))
+        (r/splice-text! tx (r/get tx "body") 0 0 "Hi: ")
+        (r/increment! tx "edits" 1))
       (r/with-change [tx bob]
-        (r/put! tx r/root "reviewed" true)
-        (r/mark! tx (r/get tx r/root "body") 0 5 "strong" true)
-        (r/increment! tx r/root "edits" 1))
+        (r/put! tx "reviewed" true)
+        (r/mark! tx (r/get tx "body") 0 5 "strong" true)
+        (r/increment! tx "edits" 1))
       (r/set-author! model (byte-array [1 2 3]))
       (r/with-change [tx model]
-        (r/update-text! tx (r/get tx r/root "body") "hello universe")
-        (r/increment! tx r/root "edits" 1))
+        (r/update-text! tx (r/get tx "body") "hello universe")
+        (r/increment! tx "edits" 1))
       (run! exchange! [alice-connection bob-connection model-connection])
       (let [persisted (r/load snapshot)
             a-delta (r/capture-delta server-a baseline)
@@ -57,20 +58,20 @@
           (run! exchange! [alice-connection bob-connection model-connection])
           ;; The concurrent prefix falls inside the mark, as in Automerge JS 3.5.0.
           (is (= [{:start 0 :end 9 :name "strong" :value true}]
-                 (r/marks committed (r/get committed r/root "body"))))
+                 (r/marks (r/get committed "body"))))
           (doseq [replica [alice bob model server-a server-b]]
             (is (= (set (r/heads committed)) (set (r/heads replica))))
-            (is (= {"body" "Hi: hello universe" "edits" (r/counter 3) "reviewed" true}
-                   (r/materialize replica)))
-            (is (= (r/marks committed (r/get committed r/root "body"))
-                   (r/marks replica (r/get replica r/root "body")))))
+            (is (= {"body" "Hi: hello universe" "edits" 3 "reviewed" true}
+                   (i/plain-data (r/hydrate replica))))
+            (is (= (r/marks (r/get committed "body"))
+                   (r/marks (r/get replica "body")))))
           ;; A replacement server rebuilds from storage and reconnects with fresh sync state.
           (let [replacement (r/load (r/save committed))
                 reconnected (connection bob replacement)]
-            (r/with-change [tx bob] (r/increment! tx r/root "edits" 1))
+            (r/with-change [tx bob] (r/increment! tx "edits" 1))
             (exchange! reconnected)
             (let [delta (r/capture-delta replacement (r/heads committed))]
               (r/apply-changes! committed (:changes delta))
               (r/apply-changes! committed (:changes delta))
-              (is (= (r/counter 4) (r/get committed r/root "edits")))
+              (is (= (r/counter 4) (r/get committed "edits")))
               (is (= (set (r/heads bob)) (set (r/heads committed)))))))))))

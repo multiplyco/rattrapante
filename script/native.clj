@@ -34,31 +34,41 @@
   (str "resources/co/multiply/rattrapante/native/" platform))
 
 
+(defn- sha256
+  [path]
+  (HexFormat/.formatHex (HexFormat/of)
+    (MessageDigest/.digest (MessageDigest/getInstance "SHA-256") (fs/read-all-bytes path))))
+
+
 (defn- prepare-source!
   "Download, verify and unpack the pinned Automerge source, with Rattrapante's bridge."
   []
   (let [{:keys [archive-url archive-sha256]} native
         archive "target/automerge.tar.gz"
+        patch   "native/reconciliation.patch"
+        recipe  (str archive-sha256 "-" (sha256 patch))
         marker  (str source-dir "/.rattrapante-source")]
     (fs/create-dirs "target/native")
     (when-not (fs/exists? archive)
       (shell "curl" "-L" "--fail" "--silent" "--show-error" archive-url "-o" (str archive ".part"))
       (fs/move (str archive ".part") archive))
-    (let [actual (HexFormat/.formatHex (HexFormat/of)
-                   (MessageDigest/.digest (MessageDigest/getInstance "SHA-256") (fs/read-all-bytes archive)))]
+    (let [actual (sha256 archive)]
       (when-not (= archive-sha256 actual)
         (throw (ex-info "Automerge source archive checksum mismatch" {:expected archive-sha256 :actual actual}))))
-    (when-not (and (fs/exists? marker) (= archive-sha256 (slurp marker)))
+    (when-not (and (fs/exists? marker) (= recipe (slurp marker)))
       (when (fs/exists? source-dir) (fs/delete-tree source-dir))
       (fs/create-dirs source-dir)
       (shell "tar" "-xzf" archive "--strip-components=1" "-C" source-dir)
-      (spit marker archive-sha256))
+      ;; Apply the pinned reconciliation fixes. Fail on drift at the next pin.
+      (shell "git" "apply" "--no-index" (str "--directory=" source-dir) patch)
+      (spit marker recipe))
     (fs/copy "native/Cargo.lock" (str source-dir "/rust/Cargo.lock") {:replace-existing true})
-    ;; Keep the pinned upstream source intact apart from this explicit extension
-    ;; module. No Rust layout crosses the ABI: it uses upstream AMresult owners.
-    (let [bridge (str source-dir "/rust/automerge-c/src/rattrapante.rs")]
-      (when-not (and (fs/exists? bridge) (= (slurp "native/bridge.rs") (slurp bridge)))
-        (fs/copy "native/bridge.rs" bridge {:replace-existing true})))
+    (doseq [[source target] {"native/bridge.rs" "rattrapante.rs"
+                             "native/input.rs" "rattrapante/input.rs"}]
+      (let [file (str source-dir "/rust/automerge-c/src/" target)]
+        (when-not (and (fs/exists? file) (= (slurp source) (slurp file)))
+          (fs/create-dirs (fs/parent file))
+          (fs/copy source file {:replace-existing true}))))
     (let [lib         (str source-dir "/rust/automerge-c/src/lib.rs")
           declaration "mod rattrapante;"]
       (when-not (str/includes? (slurp lib) declaration)

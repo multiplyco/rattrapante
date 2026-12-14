@@ -5,7 +5,7 @@ use crate::{
     byte_span::{to_str, AMbyteSpan},
     change::AMchange,
     doc::{
-        utils::{to_doc, to_doc_mut},
+        utils::{to_doc, to_doc_mut, to_items},
         AMdoc,
     },
     items::AMitems,
@@ -16,23 +16,68 @@ use am::{transaction::Transactable, ReadDoc};
 use automerge as am;
 use std::fmt::Write;
 
+mod input;
+
 fn error(e: impl std::fmt::Display) -> *mut AMresult {
     AMresult::error(&e.to_string()).into()
 }
 
-/// The upstream single-change decoder validates operations and framing but does
-/// not check the header checksum. Check it against the decoded change hash too.
+// Private failure codes paired with ffi.clj. The caller zeroes the byte before
+// each call. Only a known error variant should ever identify bad input.
+unsafe fn change_error(code: *mut u8, reason: u8, e: impl std::fmt::Display) -> *mut AMresult {
+    *code = reason;
+    error(e)
+}
+
+/// Check the header checksum in addition to the upstream framing and op checks.
 #[no_mangle]
-pub unsafe extern "C" fn AMrChangeFromBytes(src: *const u8, count: usize) -> *mut AMresult {
+pub unsafe extern "C" fn AMrDecodeChange(
+    src: *const u8,
+    count: usize,
+    code: *mut u8,
+) -> *mut AMresult {
     let bytes = std::slice::from_raw_parts(src, count);
     match am::Change::from_bytes(bytes.to_vec()) {
         Ok(change) => {
             if bytes.get(4..8) != Some(&change.hash().0[..4]) {
-                return error("Change checksum mismatch");
+                return change_error(code, 1, "Change checksum mismatch");
             }
             to_result(change)
         }
-        Err(e) => error(e),
+        Err(e) => {
+            let reason = match e {
+                am::LoadChangeError::Parse(_) => 2,
+                am::LoadChangeError::LeftoverData => 3,
+                am::LoadChangeError::WrongChunkType => 4,
+            };
+            change_error(code, reason, e)
+        }
+    }
+}
+
+/// Match the C API's AMapplyChanges, preserving the Rust error variant.
+#[no_mangle]
+pub unsafe extern "C" fn AMrApplyChanges(
+    doc: *mut AMdoc,
+    items: *const AMitems,
+    code: *mut u8,
+) -> *mut AMresult {
+    let doc = to_doc_mut!(doc);
+    let changes = match Vec::<am::Change>::try_from(to_items!(items)) {
+        Ok(changes) => changes,
+        Err(e) => return error(e),
+    };
+    match doc.apply_changes(changes) {
+        Ok(()) => to_result(Ok::<(), am::AutomergeError>(())),
+        Err(e) => {
+            let reason = match e {
+                am::AutomergeError::DuplicateSeqNumber(..) => 5,
+                am::AutomergeError::DuplicateAuthor(..) => 6,
+                am::AutomergeError::DuplicateActorId(_) => 7,
+                _ => return error(e),
+            };
+            change_error(code, reason, e)
+        }
     }
 }
 
@@ -342,38 +387,12 @@ pub unsafe extern "C" fn AMrResolveObject(doc: *const AMdoc, id: AMbyteSpan) -> 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn AMrSplitBlock(
-    doc: *mut AMdoc,
-    obj: *const AMobjId,
-    index: usize,
-) -> *mut AMresult {
-    to_result((
-        to_doc_mut!(doc).split_block(to_obj_id!(obj), index),
-        index,
-        am::ObjType::Map,
-    ))
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn AMrJoinBlock(
     doc: *mut AMdoc,
     obj: *const AMobjId,
     index: usize,
 ) -> *mut AMresult {
     to_result(to_doc_mut!(doc).join_block(to_obj_id!(obj), index))
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn AMrReplaceBlock(
-    doc: *mut AMdoc,
-    obj: *const AMobjId,
-    index: usize,
-) -> *mut AMresult {
-    to_result((
-        to_doc_mut!(doc).replace_block(to_obj_id!(obj), index),
-        index,
-        am::ObjType::Map,
-    ))
 }
 
 #[no_mangle]
@@ -410,7 +429,15 @@ pub unsafe extern "C" fn AMrUpdateText(
     obj: *const AMobjId,
     text: AMbyteSpan,
 ) -> *mut AMresult {
-    to_result(to_doc_mut!(doc).update_text(to_obj_id!(obj), to_str!(text)))
+    let doc = to_doc_mut!(doc);
+    let obj = to_obj_id!(obj);
+    if doc
+        .list_range(obj, ..)
+        .any(|v| matches!(v.value, am::ValueRef::Object(_)))
+    {
+        return error("update-text! requires text without block markers");
+    }
+    to_result(doc.update_text(obj, to_str!(text)))
 }
 
 #[no_mangle]
@@ -426,7 +453,7 @@ pub unsafe extern "C" fn AMrSpans(doc: *const AMdoc, obj: *const AMobjId) -> *mu
     for span in spans {
         match span {
             am::iter::Span::Text { text, marks: m } => {
-                let _ = write!(out, "{{:type :text :index {index} :text ");
+                let _ = write!(out, "{{:type :text :index {index} :value ");
                 string(&mut out, &text);
                 out.push_str(" :marks ");
                 marks(&mut out, m.as_deref());

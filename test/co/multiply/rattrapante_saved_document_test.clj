@@ -10,8 +10,8 @@
   []
   (let [doc (r/create)]
     (r/with-change [tx doc]
-      (r/put! tx r/root "count" (r/counter 3))
-      (let [body (r/put-object! tx r/root "body" :text)]
+      (r/put! tx "count" (r/counter 3))
+      (let [body (r/put! tx "body" (r/text-value))]
         (r/splice-text! tx body 0 0 "Hello 😀")
         (r/mark! tx body 0 5 "strong" true)))
     doc))
@@ -36,9 +36,9 @@
         (is (= 4 (count (set (map r/actor-id (cons doc replicas))))))
         (doseq [replica replicas]
           (is (= (r/heads doc) (r/heads replica)))
-          (is (= (r/materialize doc) (r/materialize replica)))
-          (when-let [body (r/get doc r/root "body")]
-            (is (= (r/marks doc body) (r/marks replica (r/get replica r/root "body"))))))))))
+          (is (= (r/hydrate doc) (r/hydrate replica)))
+          (when-let [body (r/get doc "body")]
+            (is (= (r/marks body) (r/marks (r/get replica "body"))))))))))
 
 
 (deftest saved-document-owns-its-bytes
@@ -52,11 +52,11 @@
     (Arrays/fill input (byte 0))
     (Arrays/fill output (byte 0))
     (Arrays/fill (SavedDocument/.toByteArray captured) (byte 0))
-    (r/with-change [tx doc] (r/increment! tx r/root "count" 1))
+    (r/with-change [tx doc] (r/increment! tx "count" 1))
     (is (= expected (vec (r/bytes saved)) (vec (r/bytes captured))))
     (is (= hash-before (hash saved)))
-    (is (= (r/counter 3) (r/get (r/load saved) r/root "count")))
-    (is (= (r/counter 4) (r/get doc r/root "count")))
+    (is (= (r/counter 3) (r/get (r/load saved) "count")))
+    (is (= (r/counter 4) (r/get doc "count")))
     (is (not= saved (r/save doc)))))
 
 
@@ -112,12 +112,12 @@
 (deftest saved-document-with-appended-changes
   (let [doc (document)
         baseline (r/bytes doc)]
-    (r/with-change [tx doc] (r/put! tx r/root "later" true))
+    (r/with-change [tx doc] (r/put! tx "later" true))
     (let [increment (r/save-incremental! doc)
           combined (r/saved-document (byte-array (concat baseline increment)))
           target (r/create)]
       (is (= (r/heads doc) (r/heads (r/load combined))))
-      (is (= (r/materialize doc) (r/materialize (r/load combined))))
+      (is (= (r/hydrate doc) (r/hydrate (r/load combined))))
       (is (identical? target (r/load-incremental! target combined)))
       (is (= (r/heads doc) (r/heads target)))
       ;; A stream may also contain subsequent complete snapshot chunks.
@@ -127,7 +127,7 @@
 
 (deftest saved-document-preserves-queued-changes
   (let [source (document)
-        _ (r/with-change [tx source] (r/put! tx r/root "dependent" true))
+        _ (r/with-change [tx source] (r/put! tx "dependent" true))
         [parent child] (r/changes-since source [])
         target (r/create)]
     (r/apply-changes! target [child])
@@ -138,7 +138,7 @@
       (is (= (r/missing-deps target) (r/missing-deps restored)))
       (r/apply-changes! restored [parent])
       (is (= (r/heads source) (r/heads restored)))
-      (is (= (r/materialize source) (r/materialize restored))))))
+      (is (= (r/hydrate source) (r/hydrate restored))))))
 
 
 (deftest saved-document-guards-and-save-cursors
@@ -146,7 +146,7 @@
         saved (r/save doc)]
     (is (zero? (alength ^bytes (r/save-incremental! doc))))
     (r/with-change [tx doc]
-      (r/put! tx r/root "later" true)
+      (r/put! tx "later" true)
       (is (thrown? Exception (r/save doc)))
       (is (thrown? Exception (r/bytes doc)))
       (is (bytes? (r/bytes saved))))
@@ -161,17 +161,17 @@
 
 (deftest saved-document-concurrent-capture
   (let [doc (r/create)
-        _ (r/with-change [tx doc] (r/put! tx r/root "n" 0))
+        _ (r/with-change [tx doc] (r/put! tx "n" 0))
         writer (future (dotimes [i 30]
                          (r/with-change [tx doc]
-                           (r/put! tx r/root "n" (inc i))
-                           (r/put! tx r/root "twice" (* 2 (inc i))))))
+                           (r/put! tx "n" (inc i))
+                           (r/put! tx "twice" (* 2 (inc i))))))
         snapshots (vec (repeatedly 15 #(r/save doc)))]
     (is (not= :timeout (deref writer 10000 :timeout)))
     (doseq [saved snapshots]
       (let [replica (r/load (r/saved-document (r/bytes saved)))
-            n (r/get replica r/root "n")]
-        (is (= (* 2 n) (r/get replica r/root "twice" 0)))))))
+            n (r/get replica "n")]
+        (is (= (* 2 n) (r/get replica "twice" 0)))))))
 
 
 (deftest saved-document-large-payloads
@@ -180,20 +180,22 @@
         text (apply str (repeat 1000 "Hello 😀 "))]
     (Random/.nextBytes (Random/new 42) blob)
     (r/with-change [tx doc]
-      (r/put! tx r/root "blob" blob)
-      (r/put! tx r/root "text" text))
+      (r/put! tx "blob" blob)
+      (r/put! tx "text" text))
     (let [saved (r/saved-document (r/bytes doc))
           restored (r/load saved)]
       ;; Exercise multi-byte chunk lengths and native compressed columns.
       (is (> (SavedDocument/.byteSize saved) 16384))
-      (is (= (vec blob) (vec (r/get restored r/root "blob"))))
-      (is (= text (r/get restored r/root "text")))
+      (is (= (vec blob) (vec (r/bytes (r/get restored "blob")))))
+      (is (= text (r/get restored "text")))
       (is (= (r/heads doc) (r/heads restored))))))
 
 
 (deftest saved-document-without-native-runtime
   (let [raw (vec (r/bytes (document)))
-        expression (str "(require '[co.multiply.rattrapante :as r]) "
+        expression (str "(require '[co.multiply.rattrapante :as r] '[co.multiply.rattrapante.interop :as i]) "
+                     "(let [v (i/from-clj {\"body\" (r/text-value \"hello\") \"xs\" [(r/counter 1)]})] "
+                     "(assert (= v (i/from-clj (i/to-clj v))))) "
                      "(let [raw (byte-array " (pr-str raw) ") "
                      "saved (r/saved-document raw)] "
                      "(assert (r/saved-document? saved)) "

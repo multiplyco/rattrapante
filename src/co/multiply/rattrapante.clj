@@ -2,9 +2,12 @@
   "Explicit Automerge documents, changes and synchronization for JVM Clojure."
   (:refer-clojure :exclude [bytes get get-in keys load])
   (:require [clojure.edn :as edn]
-    [co.multiply.rattrapante.ffi :as ffi])
+    [co.multiply.rattrapante.ffi :as ffi]
+    [co.multiply.rattrapante.input :as input]
+    [co.multiply.rattrapante.value :as v])
   (:import
-    [co.multiply.rattrapante SavedDocument]
+    [co.multiply.rattrapante Binary SavedDocument]
+    [co.multiply.rattrapante.value Counter UInt MapValue ListValue TextValue Span UnknownScalar]
     [co.multiply.rattrapante.internal Bindings FFM]
     [java.lang.foreign Arena MemorySegment SegmentAllocator ValueLayout]
     [java.time Instant]
@@ -20,19 +23,35 @@
 
 (deftype Document [^MemorySegment pointer ^long order active])
 (deftype Change [^Document document ^Thread thread status])
-(deftype ObjectRef [^Document document ^MemorySegment pointer kind id birth])
 (deftype SyncState [^Document document ^MemorySegment pointer])
 
 
-(doseq [constructor [#'->Document #'->Change #'->ObjectRef #'->SyncState]]
+(defprotocol ^:private Reference
+  (^:private owner [object])
+  (^:private address [object])
+  (^:private birth-status [object])
+  (object-type [object] "Return :map, :list or :text for a live reference.")
+  (object-id [object] "Return the stable Automerge ID of a live reference."))
+
+
+(defmacro ^:private defref
+  [name [doc ptr id birth] kind]
+  `(deftype ~name [^Document ~doc ^MemorySegment ~ptr ~id ~birth]
+     Reference
+     (owner [_#] ~doc)
+     (address [_#] ~ptr)
+     (birth-status [_#] ~birth)
+     (object-type [_#] ~kind)
+     (object-id [_#] ~id)))
+
+
+(defref MapRef [document pointer id birth] :map)
+(defref ListRef [document pointer id birth] :list)
+(defref TextRef [document pointer id birth] :text)
+
+
+(doseq [constructor [#'->Document #'->Change #'->MapRef #'->ListRef #'->TextRef #'->SyncState]]
   (alter-meta! constructor assoc :private true :no-doc true))
-
-
-(defrecord Counter [value])
-(defrecord UInt [value])
-(defrecord UnknownScalar [type-code bytes])
-
-(def root "The root map identifier, used with an explicit document or change." ::root)
 
 
 (defn document?
@@ -47,25 +66,114 @@
   (instance? SavedDocument x))
 
 
-(defn object?
-  "True for a nested object handle. The root constant is not a handle."
+(defn map-ref?
   [x]
-  (instance? ObjectRef x))
+  (instance? MapRef x))
+
+
+(defn list-ref?
+  [x]
+  (instance? ListRef x))
+
+
+(defn text-ref?
+  [x]
+  (instance? TextRef x))
+
+
+(defn object?
+  "True for a live, replica-bound object reference, including its root."
+  [x]
+  (or (map-ref? x) (list-ref? x) (text-ref? x)))
 
 
 (defn counter
-  "Construct a counter scalar. Use increment! to change its value collaboratively."
+  "Construct a counter scalar. Use increment! for collaborative increments."
   [n]
-  (when-not (integer? n) (throw (ex-info "Counter requires an integer" {:value n})))
-  (->Counter (long n)))
+  (v/->Counter (v/int64 n)))
 
 
 (defn uint
-  "Construct an unsigned 64-bit scalar from a non-negative Clojure integer."
+  "Construct an unsigned 64-bit scalar."
   [n]
   (when-not (and (integer? n) (<= 0 n 18446744073709551615N))
-    (throw (ex-info "Unsigned integer is outside uint64 range" {:value n})))
-  (->UInt (bigint n)))
+    (v/invalid "Unsigned integer is outside uint64 range" {:value n}))
+  (v/->UInt (bigint n)))
+
+
+(defn binary
+  "Copy a byte array into an immutable Automerge scalar. Export with bytes."
+  [data]
+  (when-not (bytes? data) (v/invalid "Expected a byte array" {}))
+  (Binary/new data))
+
+
+(defn value-type
+  "Return the Automerge kind of a detached value, including ordinary scalars."
+  [x]
+  (or (v/composite-kind x)
+    (cond
+      (object? x) (v/invalid "Live reference. Use object-type for its kind or hydrate for detached content." {})
+      (or (document? x) (instance? Change x)) (v/invalid "Use hydrate to detach the document root first." {})
+      (instance? UnknownScalar x) :unknown
+      (instance? Span x) :span
+      (instance? Binary x) :bytes
+      :else (first (v/scalar x)))))
+
+
+(defn number-value
+  "Extract the integer from a counter or uint."
+  [x]
+  (when-not (or (instance? Counter x) (instance? UInt x))
+    (v/invalid "Expected a counter or uint" {}))
+  (v/payload x))
+
+
+(defn map-value
+  "Construct an immutable map from string keys and already typed children."
+  ([] (map-value {}))
+  ([m] (v/->MapValue (v/fields m v/normalize))))
+
+
+(defn list-value
+  "Construct an immutable list from a vector of already typed children."
+  ([] (list-value []))
+  ([xs]
+   (when-not (vector? xs) (v/invalid "Expected a vector" {:value xs}))
+   (v/->ListValue (mapv v/normalize xs))))
+
+
+(defn text-value
+  "Construct collaborative text from a string or typed spans. Merge adjacent
+  runs with identical marks and discard empty unmarked runs."
+  ([] (text-value ""))
+  ([x] (v/text-value x)))
+
+
+(defn text-span
+  "Construct a run of text with optional active scalar marks by name."
+  ([s] (text-span s {}))
+  ([s marks] (v/text-span s marks)))
+
+
+(defn block-span
+  "Construct a block marker from a detached MapValue."
+  [block]
+  (v/block-span block))
+
+
+(defn span-data
+  "Return a span's :type, :value and (for text) :marks. Block values stay typed."
+  [span]
+  (when-not (instance? Span span) (v/invalid "Expected a span" {}))
+  (v/payload span))
+
+
+(defn unknown-data
+  "Inspect a read-only future scalar in a patch."
+  [x]
+  (when-not (instance? UnknownScalar x) (v/invalid "Expected an unknown scalar" {}))
+  (v/payload x))
 
 
 (defn- fail
@@ -77,13 +185,14 @@
   ^Document [context]
   (cond
     (document? context) context
+    (object? context) (owner context)
     (instance? Change context)
     (let [^Change tx context]
       (when-not (and (identical? (Thread/currentThread) (.-thread tx))
                   (= :active @(.-status tx)))
         (fail "Change handle is inactive or belongs to another thread" {}))
       (.-document tx))
-    :else (fail "Expected a document or active change" {})))
+    :else (fail "Expected a document, reference or active change" {})))
 
 
 (defn- on-doc
@@ -108,37 +217,31 @@
   (on-doc doc f))
 
 
+(defn root
+  "Return the document's root map reference. The root survives rollback."
+  [context]
+  (when (object? context) (fail "root requires a document or active change" {}))
+  (on-doc context
+    (fn [^Document doc]
+      (MapRef/new doc ffi/null "_root" nil))))
+
+
 (defn- pointer
   ^MemorySegment [^Document doc object]
-  (if (= root object)
-    ffi/null
-    (do
-      (when-not (object? object) (fail "Expected root or an object handle" {:object object}))
-      (let [^ObjectRef object object
-            birth (.-birth object)]
-        (when-not (identical? doc (.-document object))
-          (fail "Object belongs to another document; resolve it in this document" {}))
-        (when (and birth (= :rolled-back @birth))
-          (fail "Object handle was obtained in a rolled-back change" {}))
-        (.-pointer object)))))
+  (when-not (identical? doc (context-doc object))
+    (fail "Object belongs to another document; resolve it in this document" {}))
+  (if (object? object)
+    (let [birth (birth-status object)]
+      (when (and birth (= :rolled-back @birth))
+        (fail "Object handle was obtained in a rolled-back change" {}))
+      (address object))
+    ffi/null))
 
 
 (defn- kind-of
-  [^Document doc object]
+  [doc object]
   (pointer doc object)
-  (if (= root object) :map (.-kind ^ObjectRef object)))
-
-
-(defn object-type
-  "Return :map, :list or :text for an object handle."
-  [object]
-  (if (= root object) :map (.-kind ^ObjectRef object)))
-
-
-(defn object-id
-  "Return an object's Automerge identifier as a string."
-  [object]
-  (if (= root object) "_root" (.-id ^ObjectRef object)))
+  (if (object? object) (object-type object) :map))
 
 
 (defn- new-doc
@@ -146,10 +249,15 @@
   (Document/new (ffi/owning-pointer raw 256) (AtomicLong/.incrementAndGet sequence-number) (atom nil)))
 
 
+(declare initialize!)
+
+
 (defn create
-  "Create an empty, mutable, GC-managed document with a fresh actor ID."
-  []
-  (new-doc (Bindings/AMcreate ffi/null)))
+  "Create a fresh replica, optionally initializing its root from a MapValue.
+  :default-expand (default :after) and :per-mark-expand apply to all new rich text."
+  ([] (new-doc (Bindings/AMcreate ffi/null)))
+  ([value] (create value {}))
+  ([value opts] (initialize! (create) value opts)))
 
 
 (defn saved-document
@@ -188,13 +296,14 @@
 
 
 (defn bytes
-  "Return a fresh byte array in Automerge's full-save format. For a SavedDocument,
+  "Export a Binary scalar, SavedDocument or live document. For a SavedDocument,
   copy its encoding; for a live Document, save directly without a wrapper and
   advance its native incremental-save cursor."
   ^bytes [value]
-  (if (saved-document? value)
-    (SavedDocument/.toByteArray value)
-    (document-op value #(ffi/result-bytes (Bindings/AMsave (.-pointer ^Document %))))))
+  (cond
+    (instance? Binary value) (Binary/.toByteArray value)
+    (saved-document? value) (SavedDocument/.toByteArray value)
+    :else (document-op value #(ffi/result-bytes (Bindings/AMsave (.-pointer ^Document %))))))
 
 
 (defn save-incremental!
@@ -324,20 +433,23 @@
     4 (let [out (SegmentAllocator/.allocate arena ValueLayout/JAVA_BOOLEAN)]
         (Bindings/AMitemToBool item out)
         (MemorySegment/.get out ValueLayout/JAVA_BOOLEAN 0))
-    8 (ffi/item-bytes arena item Bindings/AMitemToBytes)
-    64 (->Counter (ffi/item-long arena item Bindings/AMitemToCounter))
+    8 (binary (ffi/item-bytes arena item Bindings/AMitemToBytes))
+    64 (counter (ffi/item-long arena item Bindings/AMitemToCounter))
     512 (let [out (SegmentAllocator/.allocate arena ValueLayout/JAVA_DOUBLE)]
           (Bindings/AMitemToF64 item out)
           (MemorySegment/.get out ValueLayout/JAVA_DOUBLE 0))
     1024 (ffi/item-long arena item Bindings/AMitemToInt)
     16384 (ffi/item-string arena item)
     262144 (Instant/ofEpochMilli (ffi/item-long arena item Bindings/AMitemToTimestamp))
-    524288 (->UInt (bigint (Long/toUnsignedString (ffi/item-long arena item Bindings/AMitemToUint))))
+    524288 (uint (bigint (Long/toUnsignedString (ffi/item-long arena item Bindings/AMitemToUint))))
     8192 (let [ptr (FFM/retainObject item)]
            (vswap! pins conj ptr)
-           (ObjectRef/new doc ptr
-             (case (Bindings/AMobjObjType (.-pointer doc) ptr) 1 :list 2 :map 3 :text)
-             (ffi/object-id arena ptr) @(.-active doc)))
+           (let [id (ffi/object-id arena ptr)
+                 birth @(.-active doc)]
+             (case (Bindings/AMobjObjType (.-pointer doc) ptr)
+               1 (ListRef/new doc ptr id birth)
+               2 (MapRef/new doc ptr id birth)
+               3 (TextRef/new doc ptr id birth))))
     (fail "Unsupported Automerge value type" {:native-type (Bindings/AMitemValType item)})))
 
 
@@ -354,75 +466,105 @@
   (long i))
 
 
+(defn- live-get
+  [object key not-found]
+  (on-doc object
+    (fn [^Document doc]
+      (with-open [arena (Arena/ofConfined)]
+        (let [ptr (pointer doc object)
+              raw (case (kind-of doc object)
+                    :map (Bindings/AMmapGet (.-pointer doc) ptr (ffi/span arena (map-key key)) ffi/null)
+                    :list (Bindings/AMlistGet (.-pointer doc) ptr (index key) ffi/null)
+                    (fail "Use text to read a text object" {}))]
+          (ffi/result raw
+            (fn [arena result pins]
+              (let [value (read-value doc arena pins (Bindings/AMresultItem result))]
+                (if (identical? missing value) not-found value)))))))))
+
+
 (defn get
-  "Read one map property or list element. Nested objects remain handles.
-  Missing map properties return not-found (nil by default); stored null is
-  always nil. Invalid list indices raise native errors."
-  ([context object key] (get context object key nil))
-  ([context object key not-found]
-   (on-doc context
-     (fn [^Document doc]
-       (with-open [arena (Arena/ofConfined)]
-         (let [ptr (pointer doc object)
-               raw (case (kind-of doc object)
-                     :map (Bindings/AMmapGet (.-pointer doc) ptr (ffi/span arena (map-key key)) ffi/null)
-                     :list (Bindings/AMlistGet (.-pointer doc) ptr (index key) ffi/null)
-                     (fail "Use text to read a text object" {}))]
-           (ffi/result raw
-             (fn [arena result pins]
-               (let [value (read-value doc arena pins (Bindings/AMresultItem result))]
-                 (if (identical? missing value) not-found value))))))))))
+  "Read a map key or list element. Live children are references and detached
+  children stay detached. Missing keys return not-found (default nil).
+  A stored null is always nil. Invalid list positions throw."
+  ([object key] (get object key nil))
+  ([object key not-found]
+   (cond
+     (instance? MapValue object) (clojure.core/get (v/payload object) (map-key key) not-found)
+     (instance? ListValue object) (nth (v/payload object) (Math/toIntExact (index key)))
+     :else (live-get object key not-found))))
+
+
+(defn- walk-path
+  [object path not-found]
+  (loop [object object path (seq path)]
+    (if-not path
+      object
+      (let [v (get object (first path) missing)]
+        (cond
+          (identical? v missing) not-found
+          (nil? (next path)) v
+          (or (object? v) (v/composite-kind v)) (recur v (next path))
+          :else not-found)))))
 
 
 (defn get-in
-  "Resolve a path from root. Each step performs a native lookup. For repeated
-  access, keep the returned object handle. This does not materialize subtrees."
-  ([context path] (get-in context path nil))
-  ([context path not-found]
-   (on-doc context
-     (fn [_]
-       (loop [object root path (seq path)]
-         (if-not path
-           object
-           (let [v (get context object (first path) missing)]
-             (cond
-               (identical? v missing) not-found
-               (nil? (next path)) v
-               (object? v) (recur v (next path))
-               :else not-found))))))))
+  "Follow a path from a document, change, live reference or detached value.
+  Hold a single document lock for the entire live read."
+  ([object path] (get-in object path nil))
+  ([object path not-found]
+   (if (v/composite-kind object)
+     (walk-path object path not-found)
+     (on-doc object
+       (fn [doc]
+         (pointer doc object)
+         (walk-path (if (object? object) object (root object)) path not-found))))))
 
 
 (defn size
   "Map property count, list length, or text length in UTF-16 units."
-  [context object]
-  (on-doc context #(Bindings/AMobjSize (.-pointer ^Document %) (pointer % object) ffi/null)))
+  [object]
+  (case (v/composite-kind object)
+    (:list :map) (count (v/payload object))
+    :text (reduce (fn [n span]
+                    (let [{:keys [type value]} (span-data span)]
+                      (+ n (if (= type :block) 1 (count value)))))
+            0 (v/payload object))
+    (on-doc object #(Bindings/AMobjSize (.-pointer ^Document %) (pointer % object) ffi/null))))
 
 
 (defn keys
   "Eager vector of a map's string keys."
-  [context object]
-  (on-doc context
-    (fn [^Document doc]
-      (when-not (= :map (kind-of doc object)) (fail "keys requires a map" {}))
-      (ffi/result (Bindings/AMkeys (.-pointer doc) (pointer doc object) ffi/null)
-        (fn [arena result _] (ffi/items arena result #(ffi/item-string arena %)))))))
+  [object]
+  (if (instance? MapValue object)
+    (vec (clojure.core/keys (v/payload object)))
+    (on-doc object
+      (fn [^Document doc]
+        (when-not (= :map (kind-of doc object)) (fail "keys requires a map" {}))
+        (ffi/result (Bindings/AMkeys (.-pointer doc) (pointer doc object) ffi/null)
+          (fn [arena result _] (ffi/items arena result #(ffi/item-string arena %))))))))
 
 
-(defn text
+(defn- live-text
   "Copy a collaborative text object's current content into a JVM string."
-  [context object]
-  (on-doc context
+  [object]
+  (on-doc object
     (fn [^Document doc]
       (when-not (= :text (kind-of doc object)) (fail "text requires a text object" {}))
       (ffi/result (Bindings/AMtext (.-pointer doc) (pointer doc object) ffi/null)
         (fn [arena result _] (ffi/item-string arena (Bindings/AMresultItem result)))))))
 
 
+(defn text
+  "Copy the string content of a TextRef or TextValue. Blocks occupy U+FFFC."
+  [object]
+  (if (instance? TextValue object) (v/text-string object) (live-text object)))
+
+
 (defn get-all
   "Return all concurrent values as [{:id operation-id :value value} ...].
   Includes the ordinary winning value. Missing entries return []."
-  [context object key]
-  (on-doc context
+  [object key]
+  (on-doc object
     (fn [^Document doc]
       (with-open [arena (Arena/ofConfined)]
         (let [ptr (pointer doc object)
@@ -442,15 +584,15 @@
 
 (defn conflicts
   "Return concurrent values when more than one exists, otherwise []."
-  [context object key]
-  (let [all (get-all context object key)] (if (< 1 (count all)) all [])))
+  [object key]
+  (let [all (get-all object key)] (if (< 1 (count all)) all [])))
 
 
-(defn entries
+(defn- live-entries
   "Eager vector of [key value] pairs for a map or [index value] for a list.
   Uses one native range query. Nested objects remain handles."
-  [context object]
-  (on-doc context
+  [object]
+  (on-doc object
     (fn [^Document doc]
       (with-open [arena (Arena/ofConfined)]
         (let [ptr (pointer doc object)
@@ -469,33 +611,16 @@
                    (read-value doc arena pins item)])))))))))
 
 
-(defn materialize
-  "Copy the visible subtree into persistent Clojure data. This walks and copies
-  the entire subtree. History, object identity and hidden conflicts are omitted;
-  Counter and UInt scalars retain their explicit types."
-  ([context] (materialize context root))
-  ([context object]
-   (on-doc context
-     (fn [doc]
-       (case (kind-of doc object)
-         :text (text context object)
-         :map (into {} (map (fn [[k v]] [k (if (object? v) (materialize context v) v)])) (entries context object))
-         :list (mapv (fn [[_ v]] (if (object? v) (materialize context v) v)) (entries context object)))))))
-
-
-(defn- scalar
-  [value]
+(defn entries
+  "Eager pairs for a live or detached map/list. Live children remain references."
+  [object]
   (cond
-    (nil? value) [:null nil]
-    (boolean? value) [:bool value]
-    (string? value) [:string value]
-    (bytes? value) [:bytes value]
-    (integer? value) [:int (long value)]
-    (or (instance? Double value) (instance? Float value)) [:double (double value)]
-    (instance? Counter value) [:counter (:value (counter (:value value)))]
-    (instance? UInt value) [:uint (Number/.longValue (:value (uint (:value value))))]
-    (instance? Instant value) [:timestamp (Instant/.toEpochMilli value)]
-    :else (fail "Unsupported scalar; use put-object!/insert-object! for containers" {:value value})))
+    (instance? MapValue object) (vec (v/payload object))
+    (instance? ListValue object) (mapv vector (range) (v/payload object))
+    :else (live-entries object)))
+
+
+(declare hydrate)
 
 
 (defn- structured-result
@@ -506,8 +631,8 @@
         {:readers {'rattrapante/counter counter
                    'rattrapante/uint uint
                    'rattrapante/timestamp Instant/ofEpochMilli
-                   'rattrapante/bytes ffi/unhex
-                   'rattrapante/unknown (fn [[code data]] (->UnknownScalar code (ffi/unhex data)))}}
+                   'rattrapante/bytes (comp binary ffi/unhex)
+                   'rattrapante/unknown (fn [[code data]] (v/->UnknownScalar {:type-code code :bytes (binary (ffi/unhex data))}))}}
         (ffi/item-string arena (Bindings/AMresultItem result))))))
 
 
@@ -515,10 +640,11 @@
   "Resolve a serialized object ID in this replica. This preserves identity even
   after an object moves or becomes unreachable from root. Unknown IDs fail."
   [context id]
+  (when (object? context) (fail "resolve-object requires a document or active change" {}))
   (on-doc context
     (fn [^Document doc]
       (if (= "_root" id)
-        root
+        (root doc)
         (with-open [arena (Arena/ofConfined)]
           (ffi/result (Bindings/AMrResolveObject (.-pointer doc) (ffi/span arena (map-key id)))
             (fn [arena result pins] (read-value doc arena pins (Bindings/AMresultItem result)))))))))
@@ -531,7 +657,7 @@
 
 (defn- map-put
   [^MemorySegment doc ^MemorySegment obj ^MemorySegment key arena value]
-  (let [[tag v] (scalar value)]
+  (let [[tag v] (v/scalar value)]
     (case tag
       :null (Bindings/AMmapPutNull doc obj key)
       :bool (Bindings/AMmapPutBool doc obj key (boolean v))
@@ -546,7 +672,7 @@
 
 (defn- list-put
   [^MemorySegment doc ^MemorySegment obj pos insert? arena value]
-  (let [[tag v] (scalar value)
+  (let [[tag v] (v/scalar value)
         pos (long pos)
         insert? (boolean insert?)]
     (case tag
@@ -563,101 +689,122 @@
 
 (defn- list-index
   [doc obj key insert?]
+  (pointer doc obj)
   (let [i (index key)
-        n (size doc obj)]
+        n (size obj)]
     (when-not (if insert? (<= i n) (< i n))
       (fail "List index is out of bounds" {:index i :size n :insert? insert?}))
     i))
 
 
-(defn put!
-  "Set a scalar map property or replace an existing list element. Strings are
-  immutable scalars; use a :text object and splice-text! for collaborative text.
-  Setting a counter replaces it; increment! preserves concurrent increments."
-  [tx object key value]
+(defn- apply-spans!
+  [^Document doc object data]
+  (with-open [arena (Arena/ofConfined)]
+    (ffi/discard! (Bindings/AMrUpdateSpans (.-pointer doc) (pointer doc object) (ffi/span arena data)))))
+
+
+(defn- fill-texts!
+  [doc object texts]
+  (doseq [[path data] texts]
+    (apply-spans! doc (get-in object path) data)))
+
+
+(defn- initialize!
+  [^Document doc value opts]
+  (when-not (instance? MapValue value) (fail "create requires a MapValue" {}))
+  (let [[data texts] (input/tree value true opts)]
+    (with-change [tx doc]
+      (with-open [arena (Arena/ofConfined)]
+        (ffi/discard! (Bindings/AMrInitRoot (.-pointer doc) (ffi/span arena data))))
+      (fill-texts! doc tx texts)))
+  doc)
+
+
+(defn- write!
+  [tx object key value insert? opts]
   (mutate tx
     (fn [^Document doc]
-      (with-open [arena (Arena/ofConfined)]
-        (let [ptr (pointer doc object)]
-          (ffi/discard!
-            (case (kind-of doc object)
-              :map (map-put (.-pointer doc) ptr (ffi/span arena (map-key key)) arena value)
-              :list (list-put (.-pointer doc) ptr (list-index doc object key false) false arena value)
-              (fail "Use splice-text! to edit text" {})))))))
-  nil)
+      (let [kind (kind-of doc object)
+            ptr (pointer doc object)]
+        (when (and insert? (not= kind :list))
+          (fail "insert! requires a list" {}))
+        (when (= kind :text) (fail "Use splice-text! to edit text" {}))
+        (with-open [arena (Arena/ofConfined)]
+          (let [map-key? (= :map kind)
+                index (if map-key? 0 (list-index doc object key insert?))
+                k (when map-key? (ffi/span arena (map-key key)))]
+            (if (v/composite-kind value)
+              (let [[data texts] (input/tree value true opts)
+                    raw (Bindings/AMrPutValue (.-pointer doc) ptr (or k (ffi/span arena nil))
+                          index insert? (ffi/span arena data))
+                    created (ffi/result raw
+                              (fn [arena result pins]
+                                (read-value doc arena pins (Bindings/AMresultItem result))))]
+                (fill-texts! doc created texts)
+                created)
+              (do
+                (when-not (= {} opts) (fail "Expansion options require a composite value" {}))
+                (ffi/discard!
+                  (if map-key?
+                    (map-put (.-pointer doc) ptr k arena value)
+                    (list-put (.-pointer doc) ptr index insert? arena value)))))))))))
+
+
+(defn put!
+  "Assign a scalar or detached value to a key or existing list element.
+  Omitting the target selects the root map. Composite writes create new
+  identities and return the new reference. Supply :default-expand (default
+  :after) and :per-mark-expand to control marks throughout the new subtree."
+  ([tx key value] (put! tx tx key value {}))
+  ([tx object-or-key key-or-value value-or-opts]
+   (if (string? object-or-key)
+     (do
+       (when-not (map? value-or-opts)
+         (fail "Expected (put! tx key value opts) with an options map or (put! tx object key value) with a live target." {}))
+       (put! tx tx object-or-key key-or-value value-or-opts))
+     (put! tx object-or-key key-or-value value-or-opts {})))
+  ([tx object key value opts] (write! tx object key value false opts)))
 
 
 (defn insert!
-  "Insert a scalar at a list index (size appends). Requires an active change."
-  [tx object i value]
-  (mutate tx
-    (fn [^Document doc]
-      (when-not (= :list (kind-of doc object)) (fail "insert! requires a list" {}))
-      (with-open [arena (Arena/ofConfined)]
-        (ffi/discard!
-          (list-put (.-pointer doc) (pointer doc object) (list-index doc object i true) true arena value)))))
-  nil)
-
-
-(defn- write-object
-  [tx object key kind insert?]
-  (mutate tx
-    (fn [^Document doc]
-      (with-open [arena (Arena/ofConfined)]
-        (let [type (case kind :map 2 :list 1 :text 3 (fail "Unknown object type" {:kind kind}))
-              ptr (pointer doc object)
-              raw (case (kind-of doc object)
-                    :map (do
-                           (when insert? (fail "insert-object! requires a list" {}))
-                           (Bindings/AMmapPutObject (.-pointer doc) ptr (ffi/span arena (map-key key)) type))
-                    :list (Bindings/AMlistPutObject (.-pointer doc) ptr (list-index doc object key insert?) (boolean insert?) type)
-                    (fail "Objects cannot be inserted into text through this API" {}))]
-          (ffi/result raw
-            (fn [arena result pins] (read-value doc arena pins (Bindings/AMresultItem result)))))))))
-
-
-(defn put-object!
-  "Create a new :map, :list or :text at a map key or existing list position.
-  Returns its handle. Replacing an object creates a new identity."
-  [tx parent key kind]
-  (write-object tx parent key kind false))
-
-
-(defn insert-object!
-  "Insert a new :map, :list or :text into a list; return its handle."
-  [tx parent index kind]
-  (write-object tx parent index kind true))
+  "Insert a scalar or detached value at a list index. Returns a reference
+  for a newly created composite value. The list size is its append index.
+  Composite values take the same expansion options as put!."
+  ([tx object i value] (insert! tx object i value {}))
+  ([tx object i value opts] (write! tx object i value true opts)))
 
 
 (defn delete!
   "Delete a map property or list element. Does not delete the root object."
-  [tx object key]
-  (mutate tx
-    (fn [^Document doc]
-      (with-open [arena (Arena/ofConfined)]
-        (let [ptr (pointer doc object)]
-          (ffi/discard!
-            (case (kind-of doc object)
-              :map (Bindings/AMmapDelete (.-pointer doc) ptr (ffi/span arena (map-key key)))
-              :list (Bindings/AMlistDelete (.-pointer doc) ptr (list-index doc object key false))
-              (fail "Use splice-text! to delete text" {})))))))
-  nil)
+  ([tx key] (delete! tx tx key))
+  ([tx object key]
+   (mutate tx
+     (fn [^Document doc]
+       (with-open [arena (Arena/ofConfined)]
+         (let [ptr (pointer doc object)]
+           (ffi/discard!
+             (case (kind-of doc object)
+               :map (Bindings/AMmapDelete (.-pointer doc) ptr (ffi/span arena (map-key key)))
+               :list (Bindings/AMlistDelete (.-pointer doc) ptr (list-index doc object key false))
+               (fail "Use splice-text! to delete text" {})))))))
+   nil))
 
 
 (defn increment!
   "Add a signed integer delta to a counter in a map or list."
-  [tx object key delta]
-  (when-not (integer? delta) (fail "Counter delta must be an integer" {:delta delta}))
-  (mutate tx
-    (fn [^Document doc]
-      (with-open [arena (Arena/ofConfined)]
-        (let [ptr (pointer doc object)]
-          (ffi/discard!
-            (case (kind-of doc object)
-              :map (Bindings/AMmapIncrement (.-pointer doc) ptr (ffi/span arena (map-key key)) (long delta))
-              :list (Bindings/AMlistIncrement (.-pointer doc) ptr (list-index doc object key false) (long delta))
-              (fail "increment! requires a map or list" {})))))))
-  nil)
+  ([tx key delta] (increment! tx tx key delta))
+  ([tx object key delta]
+   (when-not (integer? delta) (fail "Counter delta must be an integer" {:delta delta}))
+   (mutate tx
+     (fn [^Document doc]
+       (with-open [arena (Arena/ofConfined)]
+         (let [ptr (pointer doc object)]
+           (ffi/discard!
+             (case (kind-of doc object)
+               :map (Bindings/AMmapIncrement (.-pointer doc) ptr (ffi/span arena (map-key key)) (long delta))
+               :list (Bindings/AMlistIncrement (.-pointer doc) ptr (list-index doc object key false) (long delta))
+               (fail "increment! requires a map or list" {})))))))
+   nil))
 
 
 (defn splice-text!
@@ -668,7 +815,7 @@
   (mutate tx
     (fn [^Document doc]
       (when-not (= :text (kind-of doc object)) (fail "splice-text! requires text" {}))
-      (let [pos (index index-value) del (index delete-count) n (size doc object)]
+      (let [pos (index index-value) del (index delete-count) n (size object)]
         (when-not (<= (+ (bigint pos) del) n)
           (fail "Text splice is out of bounds" {:index pos :delete-count del :size n}))
         (text-boundary! doc object pos)
@@ -683,9 +830,9 @@
   "Return a serializable, stable position token for a list or text object.
   Position is :start, :end, or an existing element index (UTF-16 for text).
   Options: :move :before/:after (default :after) when that element is deleted."
-  ([context object position] (cursor context object position {}))
-  ([context object position {:keys [move] :or {move :after}}]
-   (on-doc context
+  ([object position] (cursor object position {}))
+  ([object position {:keys [move] :or {move :after}}]
+   (on-doc object
      (fn [^Document doc]
        (let [kind (kind-of doc object)
              endpoint (case position :start -1 :end 1 0)
@@ -702,7 +849,7 @@
 
 (defn- scalar-item
   [arena value]
-  (let [[tag v] (scalar value)]
+  (let [[tag v] (v/scalar value)]
     (case tag
       :null (Bindings/AMitemFromNull)
       :bool (Bindings/AMitemFromBool (boolean v))
@@ -719,16 +866,11 @@
   [doc object start end]
   (when-not (= :text (kind-of doc object)) (fail "Marks require a text object" {}))
   (let [start (index start) end (index end)]
-    (when-not (<= start end (bigint (size doc object)))
+    (when-not (<= start end (bigint (size object)))
       (fail "Mark range must satisfy 0 <= start <= end <= text size" {:start start :end end}))
     (text-boundary! doc object start)
     (text-boundary! doc object end)
     [start end]))
-
-
-(defn- expansion
-  [expand]
-  (case expand :none 1 :before 2 :after 3 :both 4 (fail "Unknown mark expansion mode" {:expand expand})))
 
 
 (defn mark!
@@ -745,7 +887,7 @@
              (fn [_ result _]
                (ffi/discard!
                  (Bindings/AMmarkCreate (.-pointer doc) (pointer doc object) start end
-                   (expansion expand) (ffi/span arena (map-key name)) (Bindings/AMresultItem result)))))))))
+                   (input/expansion expand) (ffi/span arena (map-key name)) (Bindings/AMresultItem result)))))))))
    nil))
 
 
@@ -759,14 +901,15 @@
          (with-open [arena (Arena/ofConfined)]
            (ffi/discard!
              (Bindings/AMmarkClear (.-pointer doc) (pointer doc object) start end
-               (expansion expand) (ffi/span arena (map-key name))))))))
+               (input/expansion expand) (ffi/span arena (map-key name))))))))
    nil))
 
 
 (defn marks
-  "Copy text annotations into [{:start n :end n :name string :value scalar} ...]."
-  [context object]
-  (on-doc context
+  "Return a vector of maps with :start, :end, :name and :value. Ranges are
+  half-open UTF-16 offsets. Each value retains its Automerge scalar type."
+  [object]
+  (on-doc object
     (fn [^Document doc]
       (when-not (= :text (kind-of doc object)) (fail "marks requires text" {}))
       (ffi/result (Bindings/AMmarks (.-pointer doc) (pointer doc object) ffi/null)
@@ -784,8 +927,8 @@
 
 (defn cursor-position
   "Resolve a cursor token against the current object state."
-  [context object token]
-  (on-doc context
+  [object token]
+  (on-doc object
     (fn [^Document doc]
       (when-not (#{:list :text} (kind-of doc object)) (fail "cursor-position requires a sequence" {}))
       (with-open [arena (Arena/ofConfined)]
@@ -813,18 +956,26 @@
                      (ffi/item-pointer arena % Bindings/AMitemToChange)))))))))))
 
 
+(defn change-input-error?
+  "True for a known malformed change or conflicting actor history reported by
+  change-info or apply-changes!. Inspect :phase and :reason in ex-data.
+  Unknown native failures and caller errors return false."
+  [error]
+  (ffi/change-input-error? error))
+
+
 (defn apply-changes!
   "Decode and validate the complete batch, then apply it in place. Duplicate
   delivery is harmless; missing dependencies remain queued until received.
   Decode errors leave doc unchanged. Native application errors may change its
-  internal state: discard and reload that working replica before retrying.
+  internal state. Discard and reload that working replica before retrying.
+  change-input-error? recognizes bad changes, including actor conflicts.
   Does not clone the document or roll back imported changes. Returns doc."
   [doc changes]
   (document-op doc
     (fn [^Document doc]
       (when (seq changes)
-        (ffi/with-items changes ffi/change-result
-          #(ffi/discard! (Bindings/AMapplyChanges (.-pointer doc) %))))))
+        (ffi/apply-changes! (.-pointer doc) changes))))
   doc)
 
 
@@ -1000,22 +1151,11 @@
              #(structured-result (Bindings/AMrDiff (.-pointer doc) before %)))))))))
 
 
-(defn spans
-  "Read rich text as text spans and block markers. Every span includes its UTF-16
-  :index. Text spans have :text and :marks; blocks have :object-id. Resolve a
-  block ID to read/edit its map, including arbitrary nested attributes."
-  [context object]
-  (on-doc context
-    (fn [^Document doc]
-      (when-not (= :text (kind-of doc object)) (fail "spans requires text" {}))
-      (structured-result (Bindings/AMrSpans (.-pointer doc) (pointer doc object))))))
-
-
 (defn block-at
   "Return the block map at an exact text index, or nil for a text character.
-  Use spans to enumerate markers. The index must identify an existing element."
-  [context object i]
-  (on-doc context
+  Use span-index to enumerate markers. The index must identify an existing element."
+  [object i]
+  (on-doc object
     (fn [^Document doc]
       (when-not (= :text (kind-of doc object)) (fail "block-at requires text" {}))
       (let [i (list-index doc object i false)]
@@ -1026,18 +1166,55 @@
               (when-not (identical? missing value) value))))))))
 
 
-(defn split-block!
-  "Insert an empty block marker at a text boundary and return its map handle.
-  Set its type, parents and attributes with ordinary map/list operations.
-  The marker occupies one UTF-16 unit."
-  [tx object i]
+(defn span-index
+  "Read a TextRef under one lock. Every entry has :type and a UTF-16 :index.
+  Text has :value and :marks. Blocks have :object-id and, with
+  {:include-block-values? true}, a detached MapValue under :value.
+  Positions describe this read only. Use spans for writable content."
+  ([object] (span-index object {}))
+  ([object opts]
+   (when-not (and (map? opts) (every? #{:include-block-values?} (clojure.core/keys opts))
+               (boolean? (:include-block-values? opts false)))
+     (fail "Expected an optional boolean :include-block-values?" {}))
+   (on-doc object
+     (fn [^Document doc]
+       (when-not (= :text (kind-of doc object)) (fail "span-index requires text" {}))
+       (let [entries (structured-result (Bindings/AMrSpans (.-pointer doc) (pointer doc object)))]
+         (if (:include-block-values? opts)
+           (mapv (fn [{:keys [type index] :as entry}]
+                   (if (= :block type)
+                     (assoc entry :value (hydrate (block-at object index)))
+                     entry))
+             entries)
+           entries))))))
+
+
+(defn- create-block!
+  [tx object i replace? value opts]
   (mutate tx
     (fn [^Document doc]
-      (when-not (= :text (kind-of doc object)) (fail "split-block! requires text" {}))
-      (let [i (list-index doc object i true)]
+      (when-not (= :text (kind-of doc object)) (fail "Block operations require text" {}))
+      (when-not (or (identical? missing value) (instance? MapValue value))
+        (fail "A block requires a MapValue" {}))
+      (let [i (list-index doc object i (not replace?))
+            [data texts] (when-not (identical? missing value) (input/tree value true opts))]
         (text-boundary! doc object i)
-        (ffi/result (Bindings/AMrSplitBlock (.-pointer doc) (pointer doc object) i)
-          (fn [arena result pins] (read-value doc arena pins (Bindings/AMresultItem result))))))))
+        (when (and replace? (not (block-at object i))) (fail "No block marker at index" {:index i}))
+        (with-open [arena (Arena/ofConfined)]
+          (let [raw (Bindings/AMrCreateBlock (.-pointer doc) (pointer doc object) i replace? (ffi/span arena data))
+                marker (ffi/result raw
+                         (fn [arena result pins] (read-value doc arena pins (Bindings/AMresultItem result))))]
+            (fill-texts! doc marker texts)
+            marker))))))
+
+
+(defn split-block!
+  "Insert a fresh marker at a text boundary and return its MapRef. It occupies
+  one UTF-16 unit. Optionally supply a MapValue and expansion options as for put!.
+  Existing markers keep their identities."
+  ([tx object i] (create-block! tx object i false missing {}))
+  ([tx object i value] (split-block! tx object i value {}))
+  ([tx object i value opts] (create-block! tx object i false value opts)))
 
 
 (defn join-block!
@@ -1046,7 +1223,7 @@
   (mutate tx
     (fn [^Document doc]
       (let [i (index i)]
-        (when-not (block-at tx object i) (fail "No block marker at index" {:index i}))
+        (when-not (block-at object i) (fail "No block marker at index" {:index i}))
         (ffi/discard! (Bindings/AMrJoinBlock (.-pointer doc) (pointer doc object) i)))))
   nil)
 
@@ -1059,31 +1236,90 @@
   (when-not (string? value) (fail "Text update requires a string" {}))
   (mutate tx
     (fn [^Document doc]
-      (when (some #(= :block (:type %)) (spans tx object))
-        (fail "update-text! requires text without block markers" {}))
+      (when-not (= :text (kind-of doc object)) (fail "update-text! requires a text reference" {}))
       (with-open [arena (Arena/ofConfined)]
         (ffi/discard! (Bindings/AMrUpdateText (.-pointer doc) (pointer doc object) (ffi/span arena value))))))
   nil)
 
 
 (defn replace-block!
-  "Replace the block marker at an exact text index with a new empty map.
-  Returns its handle. To preserve identity, edit the existing block map instead."
-  [tx object i]
-  (mutate tx
-    (fn [^Document doc]
-      (let [i (index i)]
-        (when-not (block-at tx object i) (fail "No block marker at index" {:index i}))
-        (ffi/result (Bindings/AMrReplaceBlock (.-pointer doc) (pointer doc object) i)
-          (fn [arena result pins] (read-value doc arena pins (Bindings/AMresultItem result))))))))
+  "Replace the marker at an exact text index with a new map and return its
+  MapRef. Takes the same optional MapValue and expansion options as split-block!.
+  To preserve identity, edit the map returned by block-at."
+  ([tx object i] (create-block! tx object i true missing {}))
+  ([tx object i value] (replace-block! tx object i value {}))
+  ([tx object i value opts] (create-block! tx object i true value opts)))
 
 
 (defn marks-at
-  "Read active marks as a name/value map at a text boundary, including its end."
-  [context object i]
-  (on-doc context
+  "Read the name/value map of marks covering a UTF-16 offset. The end of
+  the text is allowed. Mark expansion separately governs insertions."
+  [object i]
+  (on-doc object
     (fn [^Document doc]
       (when-not (= :text (kind-of doc object)) (fail "marks-at requires text" {}))
       (let [i (list-index doc object i true)]
         (text-boundary! doc object i)
         (structured-result (Bindings/AMrMarksAt (.-pointer doc) (pointer doc object) i))))))
+
+
+(defn spans
+  "Copy a TextRef or TextValue into ordered, detached text and block spans.
+  Use span-index for live positions and IDs."
+  [object]
+  (if (instance? TextValue object)
+    (v/payload object)
+    (mapv #(v/->Span (dissoc % :index :object-id))
+      (span-index object {:include-block-values? true}))))
+
+
+(defn hydrate
+  "Copy a live subtree under one lock, retaining visible types, marks and blocks.
+  The result contains no references, history or hidden conflict values."
+  [object]
+  (on-doc object
+    (fn [doc]
+      (let [copy (fn [x] (if (object? x) (hydrate x) x))]
+        (case (kind-of doc object)
+          :text (text-value (spans object))
+          :map (v/->MapValue (into {} (map (fn [[k x]] [k (copy x)])) (entries object)))
+          :list (v/->ListValue (mapv (comp copy second) (entries object))))))))
+
+
+(defn update-spans!
+  "Reconcile complete visible content from a vector of typed spans. The native
+  diff matches block values and text, with no identity guarantee. Even unchanged
+  block counts and attributes can leave a paragraph under a different marker.
+  For stable IDs use split-block!, join-block!, splice-text! and edits to block-at.
+  Omitted marks and attributes are removed. :default-expand (default :after)
+  and :per-mark-expand control newly created marks."
+  ([tx object desired] (update-spans! tx object desired {}))
+  ([tx object desired opts]
+   (mutate tx
+     (fn [doc]
+       (when-not (= :text (kind-of doc object)) (fail "update-spans! requires text" {}))
+       (let [desired (v/normalize-spans desired)
+             data (input/spans desired opts)
+             current (v/normalize-spans (spans object))]
+         (when-not (= current desired)
+           (when (some #(v/rich? (:value (span-data %))) current)
+             (fail "Cannot reconcile block attributes containing rich text" {}))
+           (apply-spans! doc object data)))))
+   nil))
+
+
+(defn update-object!
+  "Reconcile an entire detached value of the target's kind in place. Omitted
+  map keys are deleted. Lists reconcile by position. Rich text on either side
+  requires targeted edits or update-spans! on that text reference."
+  [tx object value]
+  (mutate tx
+    (fn [^Document doc]
+      (when-not (= (kind-of doc object) (v/composite-kind value))
+        (fail "Reconciliation requires a detached value of the target's kind" {}))
+      (let [[data] (input/tree value false)]
+        (when (v/rich? (hydrate object))
+          (fail "Cannot reconcile an object containing rich text" {}))
+        (with-open [arena (Arena/ofConfined)]
+          (ffi/discard! (Bindings/AMrUpdateObject (.-pointer doc) (pointer doc object) (ffi/span arena data)))))))
+  nil)

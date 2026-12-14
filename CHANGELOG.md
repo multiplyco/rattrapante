@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.0 — 2026-12-14
+
+- **Breaking API change.** Live map, list and text references own their
+  document. Object reads take the reference directly. Root writes can omit
+  the target. See the [migration table](README.md#migration-from-011).
+- Added typed detached values, content-based binary scalars, `hydrate` and
+  explicit Clojure interop. Removed `materialize`, `put-object!` and
+  `insert-object!`. Composite writes and document creation accept typed trees.
+- `spans` returns detached block and text spans. `span-index` gives offsets
+  and IDs, with optional detached block values in the same read. Text entries
+  use `:value`. `(marks body)` returns range maps with typed scalar values.
+  Text values combine adjacent runs with identical formatting and omit
+  empty unmarked runs.
+- Initialize `split-block!` and `replace-block!` with a detached map.
+  All composite creation operations accept mark expansion options.
+  The root reference survives rollback.
+- Use `change-input-error?` and structured error data for invalid changes
+  and conflicting actor histories.
+- Added native `update-object!` and `update-spans!`. Local fixes to the pinned
+  core cover overlapping marks, list truncation, multi-scalar grapheme
+  deletion and UTF-16 offsets in `marks-at`. Whole-span reconciliation
+  can reassign markers. Use targeted edits to preserve IDs.
+  Rebuild the native library when upgrading a source checkout.
+
 ## 0.1.1 — 2026-10-30
 
 - The release JAR carries Linux x86-64 and ARM64 native libraries beside macOS

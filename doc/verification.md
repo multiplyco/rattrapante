@@ -219,3 +219,73 @@ Rust 1.90.0 toolchain. This release claims macOS ARM64 support only.
 Babashka emitted sandbox process-enumeration errors during shutdown of some
 successful commands; native build/ABI checks and the JVM checks completed.
 No new benchmarks, other-platform verification, tagging or publication were run.
+
+## 0.2.0 typed values and reconciliation — 2026-12-14
+
+The upstream archive pin is unchanged from 0.1.1.
+The native build applies [the local corrections](../native/reconciliation.patch)
+to that archive. The resulting libraries are required for the new downcalls.
+
+| Run | Result |
+| --- | --- |
+| Source tree, macOS ARM64, Corretto 27, `bb test` | 68 tests, 812 assertions, zero failures or errors |
+| Packaged JAR, macOS ARM64, Corretto 25.0.2 | 68 tests, 812 assertions, zero failures or errors |
+| Same JAR, Linux ARM64, Temurin 25 in Docker | 68 tests, 812 assertions, zero failures or errors |
+| Same JAR, Linux x86-64, Temurin 25 under Docker emulation on ARM64 | 68 tests, 812 assertions, zero failures or errors |
+| Patched Rust core, `cargo +1.90.0 test --locked -p automerge --features utf16-indexing --lib --tests` | 475 passed, one ignored, zero failures |
+
+The packaged runs used only test sources, dependency JARs and the assembled
+JAR on the classpath. The README and usage skill examples passed on JDK 25.
+`bb bindings` reproduced the checked-in stubs. `bb build`, `bb format:check`,
+`bb lint`, `bb lint:reflection` and `bb version:check` passed. A local
+`bb bench hello 1 3` run checked the migrated fixture only.
+
+The initial emulated x86-64 ownership subprocess exceeded its 30-second limit.
+GC logging showed thousands of timer-driven full collections during the same
+3,000 reads. The test now schedules one concurrent collection per 50 reads
+and still checks that native results are reclaimed. All final runs used the
+original timeout. These are functional checks under emulation.
+
+`bb interop` passed against stock Automerge JS 3.5.0. The JS harness reproduces
+the wrong list suffix and checks that replaying overlapping spans creates
+eight operations and changes subsequent typing. The JVM shortens the
+JS-created parent list while retaining the marker ID, edits a separate run
+of text, and saves the document. Reopening in JS and inserting at the internal
+boundary preserves bold. Separate JVM tests cover deletion and replacement
+of CRLF, emoji sequences and combining marks, rollback after nested writes,
+conflict resolution, typed copies after GC, malformed buffers and merging
+a historical content rewrite with a human edit. Insertion on both sides of
+a JVM-created link in JS extends the surrounding strong mark only.
+
+The new `marks-at` regression failed on the original native library both
+before and after save/load. Stock JS 3.5.0 also returned no mark on the
+`b` in `a😀bc` with a mark over UTF-16 offsets [1,4). The local fix
+agrees with the ranges reported by `marks` and the formatted runs from
+`span-index`. A separate JDK 25 check of the packaged JAR compared 2,028
+lookups with expected values across 78 ranges, 13 valid boundaries and
+two document states (live and reloaded). It covered overlapping marks,
+surrogate pairs, a flag, a combining accent and a joined emoji sequence.
+
+A full save produced by the 0.1.1 JAR retains its history and marker ID
+when edited in 0.2.0. Applying the captured delta to another copy preserves
+the link boundary. The suite also checks 144 combinations of map and list
+value replacements, rollback of an initialized marker replacement, and
+rejection of malformed spans before mutation.
+
+The marker tests distinguish the pinned value diff from the contract of
+targeted edits. Rewriting `Red fox` / `jumps` to `Red` / `fox jumps` replaces
+the second marker. Targeted insertion and deletion keep concurrent annotations
+on the surviving paragraphs. A concurrent reader checked the ID against a
+field written into each replacement marker. The combined index stayed usable
+after the document was collected. The README example also retained its
+original marker ID after a targeted change on a fork and merge.
+
+Invalid change fixtures cover checksum, parse, trailing bytes and wrong chunk
+type. Two distinct JS changes from actor `abcd` at sequence one exercise an
+actual conflicting history. Unknown native errors remain unclassified.
+
+Hydration copies visible content. Agent code still needs the originating
+version to preserve concurrent edits. An initialized marker may hold rich
+text in an attribute. Subsequent edits to that text require its own reference.
+The corrections apply only to the local native build. No JS package,
+external checkout or release was changed.

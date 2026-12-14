@@ -36,30 +36,30 @@
   [{:keys [chars history batch peers block-every]}]
   (let [doc (r/create)
         body (r/with-change [tx doc]
-               (let [body (r/put-object! tx r/root "body" :text)]
+               (let [body (r/put! tx "body" (r/text-value))]
                  (r/splice-text! tx body 0 0 (text-content chars))
                  (doseq [[i position] (map-indexed vector (range 0 chars block-every))]
                    (let [block (r/split-block! tx body (+ position i))]
                      (r/put! tx block "type" "paragraph")
-                     (r/put-object! tx block "parents" :list)))
+                     (r/put! tx block "parents" (r/list-value))))
                  body))]
     (dotimes [i history]
       (r/with-change [tx doc]
-        (r/splice-text! tx body (dec (r/size tx body)) 1 (str (char (+ 65 (mod i 26)))))))
+        (r/splice-text! tx body (dec (r/size body)) 1 (str (char (+ 65 (mod i 26)))))))
     (let [baseline (r/heads doc)
           snapshot (r/save doc)
           clients (vec (repeatedly peers #(r/load snapshot)))]
       (dotimes [i batch]
         (let [client (nth clients (mod i peers))]
           (r/with-change [tx client]
-            (let [text (r/get tx r/root "body")]
-              (r/splice-text! tx text (r/size tx text) 0 (if (zero? (mod i 5)) "😀" "x"))))))
+            (let [text (r/get tx "body")]
+              (r/splice-text! tx text (r/size text) 0 (if (zero? (mod i 5)) "😀" "x"))))))
       (let [changes (into [] (mapcat #(:changes (r/capture-delta % baseline))) clients)
             expected (r/load snapshot)]
         (r/apply-changes! expected changes)
         {:snapshot snapshot :changes changes :heads (set (r/heads expected))
-         :initial-utf16 (r/size doc body)
-         :final-utf16 (r/size expected (r/get expected r/root "body"))}))))
+         :initial-utf16 (r/size body)
+         :final-utf16 (r/size (r/get expected "body"))}))))
 
 
 (defn sample

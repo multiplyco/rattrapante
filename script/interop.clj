@@ -1,7 +1,8 @@
 (require
   '[clojure.java.io :as io]
   '[clojure.java.shell :as shell]
-  '[co.multiply.rattrapante :as r])
+  '[co.multiply.rattrapante :as r]
+  '[co.multiply.rattrapante.interop :as i])
 
 
 (import
@@ -14,10 +15,10 @@
 
 (let [doc (r/create)]
   (r/with-change [tx doc]
-    (r/put! tx r/root "title" "literal")
-    (r/put! tx r/root "count" (r/counter 1))
-    (let [text  (r/put-object! tx r/root "body" :text)
-          items (r/put-object! tx r/root "items" :list)]
+    (r/put! tx "title" "literal")
+    (r/put! tx "count" (r/counter 1))
+    (let [text  (r/put! tx "body" (r/text-value))
+          items (r/put! tx "items" (r/list-value))]
       (r/splice-text! tx text 0 0 "😀Hello")
       (r/insert! tx items 0 1)
       (r/insert! tx items 1 2)))
@@ -29,13 +30,13 @@
   (let [saved (r/saved-document (Files/readAllBytes (File/.toPath (io/file "target/interop/javascript.automerge"))))
         loaded (r/load saved)]
     (r/merge! doc loaded)
-    (assert (= {"title" "literal" "count" (r/counter 3) "items" [1 2 3]
+    (assert (= {"title" "literal" "count" 3 "items" [1 2 3]
                 "body"  "😀 from JS Hello" "fromJS" "collaborative"}
-               (r/materialize doc)))))
+               (i/plain-data (r/hydrate doc))))))
 
 
 (let [doc     (r/create)
-      _       (r/with-change [tx doc] (r/put! tx r/root "fromClj" 42))
+      _       (r/with-change [tx doc] (r/put! tx "fromClj" 42))
       state   (r/sync-state doc)
       process (ProcessBuilder/.start (doto (ProcessBuilder/new ^List ["node" "script/interop.cjs" "sync"])
                                        (ProcessBuilder/.redirectError ProcessBuilder$Redirect/INHERIT)))
@@ -55,20 +56,20 @@
       (PrintWriter/.println writer "save")
       (let [other (r/load (Base64$Decoder/.decode decoder (BufferedReader/.readLine reader)))]
         (assert (= (set (r/heads doc)) (set (r/heads other))))))
-    (assert (= {"fromClj" 42 "fromJS" "over sync"} (r/materialize doc)))
+    (assert (= {"fromClj" 42 "fromJS" "over sync"} (i/plain-data (r/hydrate doc))))
     (finally (Process/.destroy process))))
 
 
 (let [doc (r/create)
       body (r/with-change [tx doc]
-             (let [body (r/put-object! tx r/root "body" :text)]
+             (let [body (r/put! tx "body" (r/text-value))]
                (r/splice-text! tx body 0 0 "Hello😀")
-               (let [block (r/split-block! tx body 0)]
-                 (r/put! tx block "type" "paragraph")
-                 (r/put-object! tx block "parents" :list))
+               (r/split-block! tx body 0 (i/from-clj {"type" "paragraph" "parents" []}))
                (r/mark! tx body 1 6 "strong" true)
+               (r/put! tx "linked" (r/text-value [(r/text-span "link" {"link" "url" "strong" true})])
+                 {:default-expand :both :per-mark-expand {"link" :none}})
                body))]
-  (r/with-change [tx doc] (r/put! tx r/root "endCursor" (r/cursor tx body :end)))
+  (r/with-change [tx doc] (r/put! tx "endCursor" (r/cursor body :end)))
   (with-open [out (io/output-stream "target/interop/rich-clojure.automerge")]
     (OutputStream/.write out ^bytes (r/bytes (r/save doc))))
   (let [{:keys [exit out err]} (shell/sh "node" "script/interop.cjs" "rich-text")]
@@ -77,18 +78,43 @@
   (let [loaded (r/load (r/saved-document (Files/readAllBytes (File/.toPath (io/file "target/interop/rich-javascript.automerge")))))
         base (r/heads doc)]
     (r/apply-changes! doc (:changes (r/capture-delta loaded base)))
-    (assert (= "heading" (get (r/materialize doc (r/block-at doc body 0)) "type")))
-    (assert (= 2 (count (filter #(= :block (:type %)) (r/spans doc body)))))
+    (let [[first-block :as blocks] (filterv :object-id (r/span-index body {:include-block-values? true}))]
+      (assert (= 2 (count blocks)))
+      (assert (= "heading" (get (i/plain-data (:value first-block)) "type")))
+      (assert (= (:object-id first-block) (r/object-id (r/block-at body 0)))))
     (assert (seq (r/diff doc base)))
-    (assert (= (r/size doc body) (r/cursor-position doc body (r/get doc r/root "jsEndCursor"))))
+    (assert (= (r/size body) (r/cursor-position body (r/get doc "jsEndCursor"))))
     (r/with-change [tx doc]
-      (r/put! tx (r/get tx (r/block-at tx body 0) "attrs") "level" 3)
-      (r/join-block! tx body (:index (last (filter #(= :block (:type %)) (r/spans tx body))))))
+      (r/put! tx (r/get (r/block-at body 0) "attrs") "level" 3)
+      (r/join-block! tx body (:index (last (filter #(= :block (:type %)) (r/span-index body))))))
     (with-open [out (io/output-stream "target/interop/rich-final.automerge")]
       (OutputStream/.write out ^bytes (r/bytes doc)))
     (let [{:keys [exit out err]} (shell/sh "node" "script/interop.cjs" "rich-check")]
       (assert (zero? exit) (str out err)))))
 
 
-(println "Clojure ↔ Automerge 3.5.0 document, rich-text and sync interoperability passed.")
+(let [{:keys [exit err]} (shell/sh "node" "script/interop.cjs" "reconciliation")]
+  (assert (zero? exit) err)
+  (let [doc (r/load (Files/readAllBytes (File/.toPath (io/file "target/interop/reconciliation-js.automerge"))))
+        body (r/get doc "body")
+        outline (r/get doc "outline")
+        marker (r/block-at outline 0)
+        desired (-> (i/spans->clj (r/spans outline))
+                  (update-in [0 :value "parents"] pop)
+                  (assoc-in [0 :value "attrs" "level"] 3))]
+    (assert (= (r/text-value "paragraph") (get-in desired [0 :value "type"])))
+    (assert (= {"strong" true} (r/marks-at (r/get doc "unicode") 3)))
+    (assert (= {} (r/marks-at (r/get doc "unicode") 4)))
+    (r/with-change [tx doc]
+      (r/update-spans! tx outline (i/clj->spans desired))
+      (r/update-spans! tx body (conj (r/spans body) (r/text-span "!")) {:default-expand :none}))
+    (assert (= (r/object-id marker) (r/object-id (r/block-at outline 0))))
+    (assert (= desired (i/spans->clj (r/spans outline))))
+    (with-open [out (io/output-stream "target/interop/reconciliation-jvm.automerge")]
+      (OutputStream/.write out ^bytes (r/bytes doc))))
+  (let [{:keys [exit err]} (shell/sh "node" "script/interop.cjs" "reconciliation-check")]
+    (assert (zero? exit) err)))
+
+
+(println "Clojure ↔ Automerge 3.5.0 document, rich-text, reconciliation and sync interoperability passed.")
 (shutdown-agents)

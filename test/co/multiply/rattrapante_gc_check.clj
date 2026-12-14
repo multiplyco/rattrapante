@@ -1,7 +1,9 @@
 (ns co.multiply.rattrapante-gc-check
-  (:require [co.multiply.rattrapante :as r])
+  (:require [co.multiply.rattrapante :as r]
+    [co.multiply.rattrapante.interop :as i])
   (:import [co.multiply.rattrapante.internal FFM]
-    [java.lang.ref WeakReference Reference]))
+    [java.lang.ref WeakReference Reference]
+    [java.util.concurrent SynchronousQueue]))
 
 
 (defn await-empty
@@ -20,8 +22,8 @@
   (dotimes [_ 200]
     (let [doc (r/create)]
       (r/with-change [tx doc]
-        (let [m (r/put-object! tx r/root "map" :map)] (r/put! tx m "n" 42)))
-      (r/materialize doc))))
+        (let [m (r/put! tx "map" (r/map-value))] (r/put! tx m "n" 42)))
+      (i/plain-data (r/hydrate doc)))))
 
 
 (defn retain-child
@@ -29,19 +31,19 @@
   (let [[obj weak]
         (let [doc (r/create)
               obj (r/with-change [tx doc]
-                    (let [obj (r/put-object! tx r/root "child" :map)]
+                    (let [obj (r/put! tx "child" (r/map-value))]
                       (r/put! tx obj "n" 42) obj))]
           [obj (WeakReference/new doc)])]
     (System/gc)
     (assert (some? (WeakReference/.get weak)))
-    (assert (= 42 (r/get (WeakReference/.get weak) obj "n")))
+    (assert (= 42 (r/get obj "n")))
     (Reference/reachabilityFence obj)))
 
 
 (defn saved-without-owner
   []
   (let [doc (r/create)]
-    (r/with-change [tx doc] (r/put! tx r/root "n" 42))
+    (r/with-change [tx doc] (r/put! tx "n" 42))
     [(r/save doc) (WeakReference/new doc)]))
 
 
@@ -50,25 +52,46 @@
   (let [[saved weak] (saved-without-owner)]
     (await-empty)
     (assert (nil? (WeakReference/.get weak)))
-    (assert (= 42 (r/get (r/load saved) r/root "n")))
+    (assert (= 42 (r/get (r/load saved) "n")))
     (Reference/reachabilityFence saved)))
+
+
+(defn detached-tree
+  []
+  (let [value (i/from-clj {"body" (r/text-value [(r/block-span (r/map-value {"id" "a"}))
+                                                 (r/text-span "hi" {"bold" true})])})
+        doc (r/create value)]
+    [(r/hydrate doc) (r/span-index (r/get doc "body") {:include-block-values? true}) (WeakReference/new doc)]))
+
+
+(defn retain-values
+  []
+  (let [[value index weak] (detached-tree)]
+    (await-empty)
+    (assert (nil? (WeakReference/.get weak)))
+    (assert (= "a" (r/get (:value (first index)) "id")))
+    (assert (= value (r/hydrate (r/create value))))
+    (Reference/reachabilityFence value)))
 
 
 (defn churn
   []
+  ;; Request a collection alongside every 50 reads. A timer can force
+  ;; thousands of full GCs before the reader finishes on an emulated JVM.
   (let [doc (r/create)
-        running (atom true)
-        gc-thread (doto (Thread/new ^Runnable #(while @running (System/gc) (Thread/sleep 5)))
+        requests (SynchronousQueue/new)
+        gc-thread (doto (Thread/new ^Runnable #(while (SynchronousQueue/.take requests) (System/gc)))
                     (Thread/.setDaemon true) (Thread/.start))]
     (try
       (r/with-change [tx doc]
-        (let [obj (r/put-object! tx r/root "child" :map)] (r/put! tx obj "n" 42)))
+        (let [obj (r/put! tx "child" (r/map-value))] (r/put! tx obj "n" 42)))
       (dotimes [i 3000]
-        (let [obj (r/get doc r/root "child")]
-          (assert (= 42 (r/get doc obj "n"))))
+        (when (zero? (mod i 50)) (SynchronousQueue/.put requests true))
+        (let [obj (r/get doc "child")]
+          (assert (= 42 (r/get obj "n"))))
         (when (zero? (mod i 100))
-          (assert (= {"child" {"n" 42}} (r/materialize (r/load (r/save doc)))))))
-      (finally (reset! running false) (Thread/.join gc-thread)))))
+          (assert (= {"child" {"n" 42}} (i/plain-data (r/hydrate (r/load (r/save doc))))))))
+      (finally (SynchronousQueue/.put requests false) (Thread/.join gc-thread)))))
 
 
 (defn bridge-churn
@@ -76,9 +99,8 @@
   (dotimes [_ 50]
     (let [doc (r/create)
           body (r/with-change [tx doc]
-                 (let [body (r/put-object! tx r/root "body" :text)
-                       block (r/split-block! tx body 0)]
-                   (r/put! tx block "type" "paragraph")
+                 (let [body (r/put! tx "body" (r/text-value))]
+                   (r/split-block! tx body 0 (r/map-value {"type" "paragraph"}))
                    (r/splice-text! tx body 1 0 "hello 😀")
                    body))
           replica (r/create)
@@ -86,9 +108,9 @@
       (r/apply-changes! replica changes)
       (assert (seq (r/diff doc [])))
       (assert (seq (:hash (r/change-info (first changes)))))
-      (let [block (r/resolve-object replica (:object-id (first (r/spans doc body))))]
+      (let [block (r/resolve-object replica (:object-id (first (r/span-index body))))]
         (System/gc)
-        (assert (= "paragraph" (r/get replica block "type"))))
+        (assert (= "paragraph" (r/get block "type"))))
       (r/generate-sync-message! (r/sync-state replica))
       (try (r/apply-changes! replica [(byte-array [0])]) (catch Exception _)))))
 
@@ -100,6 +122,8 @@
   (retain-child)
   (await-empty)
   (retain-saved)
+  (await-empty)
+  (retain-values)
   (await-empty)
   (churn)
   (await-empty)

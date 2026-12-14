@@ -2,10 +2,26 @@
 
 ## Contract
 
-Rattrapante targets JVM Clojure on JDK 25+. ClojureScript is deferred. The public
-contract follows Automerge objects, changes and history. `Document` and
-`ObjectRef` have identity, not persistent Clojure collection semantics. Mutation
-is explicit. Forking is explicit. Converting to a persistent map/vector is explicit.
+Rattrapante targets JVM Clojure on JDK 25+. The core operates on Automerge
+objects, detached values, changes and history. Live references (`MapRef`,
+`ListRef` and `TextRef`) have identity and retain their replica. They supply
+the document lock for reads, including a complete `get-in` or `hydrate`.
+A write requires a thread-bound `Change` for that replica. The root is a
+document-bound `MapRef`. The document or active change can stand in for it.
+
+Detached values have structural equality and no native owner. Typed wrappers
+implement neither collection interfaces nor implicit lookup or dereferencing.
+The core has explicit accessors. The separate `co.multiply.rattrapante.interop`
+namespace converts detached values to and from Clojure data without loading
+the native library. `to-clj` keeps typed leaves. `plain-data` deliberately
+discards distinctions for display. See the [migration table](../README.md#migration-from-011).
+
+Use a dedicated type when it preserves Automerge semantics, enforces an
+operation's contract or keeps document content distinct from application
+data. Use ordinary Clojure data for query results that carry their full
+meaning that way. A `Span` is an input to `update-spans!`. A range returned
+by `marks` describes an observation, so it is a plain map with UTF-16
+`:start` and `:end`, a `:name` and a typed scalar `:value`.
 
 ## Native boundary
 
@@ -25,11 +41,26 @@ temporary file. The override property `rattrapante.native.path` is for developme
 against an ABI-compatible library with the same UTF-16 indexing feature and
 Rattrapante extension exports.
 
-`native/bridge.rs` is copied into the pinned C crate as an explicit extension
-module during the build. It exposes rich-text blocks/spans, cursor endpoints and
-affinity, stable object resolution and patches through
-the same `AMresult` ownership model. No Rust layout crosses the boundary. The
-generator discovers these exported declarations alongside upstream's.
+The build applies [a small patch](../native/reconciliation.patch) to the
+verified archive before adding `native/bridge.rs` and `native/input.rs` to
+the C crate. The source cache key includes the patch digest. The generator
+discovers the extension exports alongside upstream's. They share the
+`AMresult` ownership model. No Rust layout crosses the boundary.
+
+These local changes apply to the pinned Rust core only. At the next pin,
+test each against pristine upstream before removing the corresponding hunk.
+
+- Coalesce adjacent runs by mark name and value using Automerge's existing
+  `MarkAccumulator`. Without that step, replaying overlapping formatting can
+  split a continuous mark and change the next insertion. This is the narrow
+  correctness change also addressed by [Automerge #1664](https://github.com/automerge/automerge/pull/1664).
+- Delete only the surplus suffix of a shortened list. This applies both to
+  `update_object` and to block attributes in `update_spans`.
+- Remove the full encoded width of a deleted or replaced grapheme. A single
+  grapheme can contain multiple scalar operations, as in CRLF and joined emoji.
+- Count encoded text widths in `get_marks_for`. The pinned implementation
+  skips one operation per index, which looks too far ahead after a surrogate
+  pair. `marks-at` now agrees with the UTF-16 ranges returned by `marks`.
 
 Spans and patches are explicit copied reads. The extension encodes these variable
 structures as private EDN in an owned string result, parsed with a fixed set of
@@ -71,7 +102,8 @@ rolls pending operations back. Functions which might implicitly commit (save,
 heads, fork, merge, synchronization, applying changes) are unavailable inside a
 callback. All document access is serialized; unrelated documents can run in parallel.
 
-The change handle validates its active status and invoking thread. Each object
+The change handle validates its active status and invoking thread. Root references
+always designate the existing root and survive rollback. Each non-root object
 handle obtained in a change remembers that change's status. Rollback invalidates
 these handles, including handles to previously existing objects read in that
 failed callback. This conservative rule prevents rolled-back IDs being reused
@@ -115,17 +147,70 @@ boundaries with native cursor queries, avoiding a whole-text copy. `update-text!
 explicitly invokes the native text diff; it rejects block markers. Direct splices
 remain available for operation-level edits.
 
-Each path step crosses the FFI boundary. Reusing an object reference avoids path
-re-resolution. `entries` performs one native range query, with decoding calls per
-item; `materialize` recursively reads and allocates the complete visible tree.
-It does not preserve conflicts, history or annotations. Head sets and encoded
-change batches use balanced `AMresultCat` concatenations, with O(n log n) item
+Each live path step crosses the FFI boundary. Reusing an object reference
+avoids repeated resolution. `entries` performs one range query plus decoding
+calls per item. `hydrate` walks the entire visible subtree, representing
+collaborative text with detached spans. `span-index` defaults to an addressing
+view with UTF-16 offsets and marker IDs. With `:include-block-values?` it
+hydrates each marker under the same lock, at the cost of additional native
+lookups. `spans` uses that snapshot and drops IDs and positions.
+Text values coalesce adjacent equally marked runs, ignoring empty unmarked
+runs. Block markers and explicit empty marked runs separate runs.
+Typed content preserves visible formatting, while a fork retains hidden
+conflicts, operation identities, historical context and mark expansion behavior.
+
+### Writing complete values
+
+Scalar writes keep the individual C calls. For composite writes,
+`co.multiply.rattrapante.input` emits a private, tagged argument buffer.
+The Rust decoder reads big-endian integers, length-prefixed UTF-8 and bytes,
+maps, lists, plain text, mark sets and spans. It checks lengths, tags, depth
+(up to 128 nested path components), UTF-8 and trailing input before applying
+the argument. The buffer belongs to a confined arena for the call.
+
+`create` initializes a fresh root with `init_root_from_hydrate`. `put!` and
+`insert!` use `batch_create_object` and return the new reference. Automerge's
+hydrated text is a string. For a new tree, encode all rich spans first,
+allocate their text objects empty in the batch, then populate those paths
+with `update_spans` inside the same change. Expansion policy travels with
+the operation, including nested rich text. Initialized `split-block!` and
+`replace-block!` decode a detached map before changing any marker, populate
+the new map with `update_object` and fill rich leaves the same way. Let
+errors escape for rollback.
+
+`update-object!` reconciles the complete value with `update_object`. It checks
+both trees for rich text first, since that operation cannot represent marks
+or blocks. `update-spans!` reads the current spans to avoid rewriting identical
+content and to guard against loss of formatting in nested block attributes.
+Newly created marks expand after by default. Per-mark settings override that
+default. A changed target may lose omitted marks, keys and block properties.
+For rich text nested inside a block, address the attribute itself. Use
+operation-level edits when their intent is known.
+
+The native span diff compares a sequence of graphemes and hydrated block
+maps. It cannot infer paragraph identity from these values. In particular,
+shifting text across an existing paragraph boundary can delete and recreate
+the marker. A concurrent comment on the old marker may disappear from view.
+Keep IDs out of detached values and check membership with `span-index` on
+the version being edited. Use targeted block, splice and mark operations
+for identity-sensitive work. A private replica or historical fork isolates
+agent planning from changes that arrive during inference.
+
+### History and delivery
+
+Head sets and encoded change batches use balanced `AMresultCat` concatenations, with O(n log n) item
 copying across temporary results. Strict batch application decodes everything
 and verifies each header checksum against its decoded hash before mutating,
-then calls upstream's in-place `AMapplyChanges` directly. The bridge allocates
+then calls Rust's in-place `apply_changes` through `AMrApplyChanges`. The bridge allocates
 for the incoming batch but does not clone document state. Existing object handles
 and peer states remain valid after successful application. These are cost
 descriptions, not benchmark claims.
+
+The bridge maps known parse, checksum and actor-history errors to a private
+status byte before rendering diagnostics. The JVM includes `:phase` and
+`:reason` on these exceptions. `change-input-error?` recognizes only those
+combinations. Unclassified native errors remain failures for the caller to
+investigate. Error wording never determines whether to discard an event.
 
 Deltas are mechanically extracted and transported as encoded Automerge changes.
 Expected delivery conditions include duplicate batches, delayed dependencies,
@@ -155,16 +240,11 @@ work against the version they read while other replicas continue editing.
 
 ## Remaining scope
 
-The API covers document operations, scalar and collection edits, rich-text
-primitives, native patches, history inspection, acknowledged-delta capture,
-persistence and sync. Historical reads use explicit forks. Applications can poll
-patches from explicit heads; the library does not install callback subscriptions.
-Bulk hydration/reconciliation, configurable actor IDs, eager disposal and a
-networking or repository layer remain outside this API. Avoid building
-substitutes for upstream capabilities merely to present a broader surface.
+Historical reads use explicit forks. Applications can poll patches between
+heads. Callback subscriptions, configurable actor IDs, eager disposal, editor
+schemas, networking and repository management remain outside this API.
 
-The source recipe and ABI checks are present for future platform builds; only
-macOS ARM64 has been exercised so far. A portable release needs verified native
-artifacts and their dependency notices on each supported target. Local synthetic
-load/apply/save probes are available through `bb bench`; production capacity,
-sustained native-memory pressure and cross-platform performance remain unverified.
+The release targets are macOS ARM64 and Linux x86-64 and ARM64. See the
+[verification notes](verification.md) for tested configurations. Local
+synthetic probes are available through `bb bench`. Production capacity
+and sustained native memory pressure require application measurements.

@@ -4,7 +4,7 @@
 
 
 (def lib 'co.multiply/rattrapante)
-(def version "0.1.1")
+(def version "0.2.0")
 (def class-dir "target/classes")
 (def jar-file (format "target/%s-%s.jar" (name lib) version))
 (def basis (delay (b/create-basis {:project "deps.edn"})))

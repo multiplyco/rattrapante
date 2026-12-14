@@ -217,9 +217,48 @@
     (fn [arena hash] (Bindings/AMitemFromChangeHash (span arena (hash-bytes hash)))) f))
 
 
+(def ^:private change-errors
+  ;; Private codes from native/bridge.rs, assigned from Rust variants.
+  {1 [:decode :checksum-mismatch]
+   2 [:decode :parse-error]
+   3 [:decode :trailing-data]
+   4 [:decode :wrong-chunk-type]
+   5 [:apply :duplicate-sequence]
+   6 [:apply :duplicate-author]
+   7 [:apply :duplicate-actor]})
+
+
+(defn- change-call
+  "Classified errors are consumed here. Return all other results to the usual
+  owner, including unknown errors, which must not be blamed on the input."
+  [^Arena arena call]
+  (let [code (SegmentAllocator/.allocate arena ValueLayout/JAVA_BYTE)
+        raw (call code)]
+    (if-let [[phase reason] (change-errors (MemorySegment/.get code ValueLayout/JAVA_BYTE 0))]
+      (let [owned (FFM/own raw arena)]
+        (throw (ex-info (string-value (Bindings/AMresultError (alloc arena) owned))
+                 {:type :rattrapante/native-error :phase phase :reason reason})))
+      raw)))
+
+
+(defn change-input-error?
+  [error]
+  (let [{:keys [type phase reason]} (ex-data error)]
+    (and (= :rattrapante/native-error type)
+      (boolean (some #{[phase reason]} (vals change-errors))))))
+
+
 (defn change-result
   "Strictly decode one complete encoded change."
   [arena data]
   (when-not (bytes? data)
     (throw (ex-info "An encoded change must be a byte array" {:type :rattrapante/invalid-operation})))
-  (Bindings/AMrChangeFromBytes (buffer arena data) (alength ^bytes data)))
+  (change-call arena #(Bindings/AMrDecodeChange (buffer arena data) (alength ^bytes data) %)))
+
+
+(defn apply-changes!
+  [doc changes]
+  (with-items changes change-result
+    (fn [items]
+      (with-open [arena (Arena/ofConfined)]
+        (discard! (change-call arena #(Bindings/AMrApplyChanges doc items %)))))))

@@ -821,6 +821,12 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
+    private static final MethodHandle H_AMrApplyChanges = FFM.downcall("AMrApplyChanges", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+    public static MemorySegment AMrApplyChanges(MemorySegment doc, MemorySegment items, MemorySegment code) {
+        try { return (MemorySegment) H_AMrApplyChanges.invokeExact(doc, items, code); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
     private static final MethodHandle H_AMrAuthor = FFM.downcall("AMrAuthor", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     public static MemorySegment AMrAuthor(MemorySegment doc) {
         try { return (MemorySegment) H_AMrAuthor.invokeExact(doc); }
@@ -839,9 +845,9 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
-    private static final MethodHandle H_AMrChangeFromBytes = FFM.downcall("AMrChangeFromBytes", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-    public static MemorySegment AMrChangeFromBytes(MemorySegment src, long count) {
-        try { return (MemorySegment) H_AMrChangeFromBytes.invokeExact(src, count); }
+    private static final MethodHandle H_AMrCreateBlock = FFM.downcall("AMrCreateBlock", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_BOOLEAN, FFM.SPAN));
+    public static MemorySegment AMrCreateBlock(MemorySegment doc, MemorySegment obj, long index, boolean replace, MemorySegment data) {
+        try { return (MemorySegment) H_AMrCreateBlock.invokeExact(doc, obj, index, replace, data); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
@@ -851,9 +857,21 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
+    private static final MethodHandle H_AMrDecodeChange = FFM.downcall("AMrDecodeChange", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.ADDRESS));
+    public static MemorySegment AMrDecodeChange(MemorySegment src, long count, MemorySegment code) {
+        try { return (MemorySegment) H_AMrDecodeChange.invokeExact(src, count, code); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
     private static final MethodHandle H_AMrDiff = FFM.downcall("AMrDiff", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     public static MemorySegment AMrDiff(MemorySegment doc, MemorySegment before, MemorySegment after) {
         try { return (MemorySegment) H_AMrDiff.invokeExact(doc, before, after); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
+    private static final MethodHandle H_AMrInitRoot = FFM.downcall("AMrInitRoot", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
+    public static MemorySegment AMrInitRoot(MemorySegment doc, MemorySegment data) {
+        try { return (MemorySegment) H_AMrInitRoot.invokeExact(doc, data); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
@@ -869,9 +887,9 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
-    private static final MethodHandle H_AMrReplaceBlock = FFM.downcall("AMrReplaceBlock", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-    public static MemorySegment AMrReplaceBlock(MemorySegment doc, MemorySegment obj, long index) {
-        try { return (MemorySegment) H_AMrReplaceBlock.invokeExact(doc, obj, index); }
+    private static final MethodHandle H_AMrPutValue = FFM.downcall("AMrPutValue", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN, ValueLayout.JAVA_LONG, ValueLayout.JAVA_BOOLEAN, FFM.SPAN));
+    public static MemorySegment AMrPutValue(MemorySegment doc, MemorySegment obj, MemorySegment key, long index, boolean insert, MemorySegment data) {
+        try { return (MemorySegment) H_AMrPutValue.invokeExact(doc, obj, key, index, insert, data); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
@@ -893,15 +911,21 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
-    private static final MethodHandle H_AMrSplitBlock = FFM.downcall("AMrSplitBlock", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
-    public static MemorySegment AMrSplitBlock(MemorySegment doc, MemorySegment obj, long index) {
-        try { return (MemorySegment) H_AMrSplitBlock.invokeExact(doc, obj, index); }
-        catch (Throwable t) { throw FFM.failure(t); }
-    }
-
     private static final MethodHandle H_AMrTextBoundary = FFM.downcall("AMrTextBoundary", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
     public static MemorySegment AMrTextBoundary(MemorySegment doc, MemorySegment obj, long index) {
         try { return (MemorySegment) H_AMrTextBoundary.invokeExact(doc, obj, index); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
+    private static final MethodHandle H_AMrUpdateObject = FFM.downcall("AMrUpdateObject", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
+    public static MemorySegment AMrUpdateObject(MemorySegment doc, MemorySegment obj, MemorySegment data) {
+        try { return (MemorySegment) H_AMrUpdateObject.invokeExact(doc, obj, data); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
+    private static final MethodHandle H_AMrUpdateSpans = FFM.downcall("AMrUpdateSpans", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
+    public static MemorySegment AMrUpdateSpans(MemorySegment doc, MemorySegment obj, MemorySegment data) {
+        try { return (MemorySegment) H_AMrUpdateSpans.invokeExact(doc, obj, data); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 

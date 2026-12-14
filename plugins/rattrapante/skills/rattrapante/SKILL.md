@@ -9,11 +9,13 @@ description: >-
 
 # Rattrapante
 
-**Repository:** https://github.com/multiplyco/rattrapante —
-`co.multiply/rattrapante {:mvn/version "0.1.1"}`.
-Requires JDK 25+, Clojure 1.12+ and `--enable-native-access=ALL-UNNAMED` on the JVM.
-The release JAR supports macOS ARM64. Linux and Windows build recipes exist but
-are not verified release targets. Native resources are GC-managed.
+**Repository** [multiplyco/rattrapante](https://github.com/multiplyco/rattrapante)
+
+This skill targets `co.multiply/rattrapante {:mvn/version "0.2.0"}`.
+Version 0.1.1 uses earlier read and write signatures.
+Requires JDK 25+, Clojure 1.12+ and
+`--enable-native-access=ALL-UNNAMED`. Native targets are macOS ARM64 and Linux
+x86-64/ARM64. Native resources are GC-managed.
 
 Use `[co.multiply.rattrapante :as r]`. Read public docstrings for exact arities and
 options, for example `(clojure.repl/doc co.multiply.rattrapante/capture-delta)`.
@@ -24,10 +26,15 @@ version before relying on an API from this skill.
 
 ## Documents, changes and handles
 
-- A `Document` is a mutable replica. It is not a persistent map, a derefable value
-  or an `assoc` target. Reads of nested objects return `ObjectRef` handles.
-  `materialize` explicitly copies visible data; it loses object identity, history,
-  marks and hidden conflict values. Do not materialize and rebuild to edit a subtree.
+- A `Document` is a mutable replica. Reads take a document or active change
+  for root access, or a `MapRef`, `ListRef` or `TextRef` bound to its owner.
+  `(r/root doc)` returns a root map reference. `(r/get note "title")` and
+  `(r/get-in doc ["note" "body"])` leave nested objects as live references.
+- Use explicit readers and writes on Automerge objects. For `assoc`, `update-in`
+  and other persistent transformations, detach with `r/hydrate` and convert
+  with `i/to-clj`. Use `i/from-clj` for the reverse conversion. Preserving
+  content types does not capture conflict alternatives, history or identity.
+  Keep a fork or a full save if those matter.
 - Perform edits synchronously in `with-change` or `change!`. A successful callback
   commits once and returns its result. An exception escaping the callback rolls
   back pending operations. Catching an exception inside it allows earlier
@@ -37,8 +44,9 @@ version before relying on an API from this skill.
   during the callback. Reads and writes serialize on the document lock. Do not
   hold that lock through network calls or model inference, or wait for work that
   needs the same document.
-- Object handles belong to one document. Handles obtained during a failed change
-  are invalidated. After `fork` or `load`, read the path again or use
+- Object handles belong to one document. The document root survives rollback.
+  Other handles obtained during a failed change are invalidated.
+  After `fork` or `load`, read the path again or use
   `(r/resolve-object replica (r/object-id original-handle))`; never pass the original
   handle into the other replica. Resolve by ID for objects that may move in lists.
 - Documents, object handles and sync states retain their native owners. There is
@@ -46,45 +54,65 @@ version before relying on an API from this skill.
   document working set bounded when native memory matters.
 
 ```clojure
-(require '[co.multiply.rattrapante :as r])
+(require '[co.multiply.rattrapante :as r]
+         '[co.multiply.rattrapante.interop :as i])
 
-(def doc (r/create))
-(def body
-  (r/with-change [tx doc {:message "Create note"}]
-    (r/put! tx r/root "views" (r/counter 0))
-    (let [body (r/put-object! tx r/root "body" :text)]
-      (r/splice-text! tx body 0 0 "Hello 😀")
-      body)))
+(def doc (r/create (i/from-clj {"views" (r/counter 0)
+                                "body" (r/text-value "Hello 😀")})))
+(def body (r/get doc "body"))
 
-(r/with-change [tx doc]
-  (r/increment! tx r/root "views" 1)
+(r/with-change [tx doc {:message "Edit note"}]
+  (r/increment! tx "views" 1)
   (r/splice-text! tx body 5 0 ", world"))
 
-(r/text doc body) ;=> "Hello, world 😀"
+(assert (= "Hello, world 😀" (r/text body)))
 ```
 
 ## Values and text
 
-- Map keys are strings; keywords are not coerced. Scalars include nil, booleans,
-  signed 64-bit integers, doubles, strings, byte arrays, `java.time.Instant`,
-  `Counter` and `UInt`. Build nested maps/lists/text explicitly with object
-  operations; `put!` does not recursively import Clojure collections.
-- A string scalar is immutable text (`ImmutableString` in Automerge JS).
-  Collaborative text is a `:text` object edited with `splice-text!`. Increment
-  counters with `increment!`, preserving concurrent increments.
-- Sequence insertion and replacement differ: use `insert!`/`insert-object!` to
-  insert, and `put!`/`put-object!` to replace. The list size is its append index.
-- Text offsets and lengths are UTF-16 code units, matching JVM and JS strings.
-  An emoji such as `😀` takes two. Do not split surrogate pairs; invalid boundaries
-  and unpaired surrogates are rejected. Change option `:time` uses epoch seconds;
-  `Instant` scalar values use epoch milliseconds.
-- Use stable `cursor` values and `cursor-position` across edits. Cursors accept
-  `:start`, `:end` and element indices; `{:move :before}` changes deletion affinity
-  from the default `:after`. Marks annotate text; they are not a formatting schema.
-- Rich-text block markers are maps embedded in a text sequence. Use `spans`,
-  `block-at`, `split-block!`, `join-block!` and `replace-block!`. Updating a block's
-  map preserves its ID; replacing creates a new one; joining removes the marker.
-  `update-text!` uses Automerge's native diff and rejects text with blocks.
+- Document keys are strings. `i/from-clj` recursively converts string-keyed
+  maps and vectors. `r/map-value` and `r/list-value` accept already typed
+  children. `i/to-clj` keeps `TextValue`, `Binary`, `Counter` and `UInt` leaves.
+  `i/plain-data` flattens text, discards formatting and block data, and
+  unwraps numbers and bytes. Use that projection only for display or export.
+- A JVM string is an immutable scalar (JS `ImmutableString`). Use `r/text-value`
+  for collaborative strings, including JS-created text inside block attributes.
+  Use `r/binary` and `r/bytes` for immutable binary scalars and defensive copies.
+  `r/number-value` unwraps a counter or uint. Use `increment!` for counter edits.
+- `put!` assigns or replaces. `insert!` inserts at a list position. Composite
+  writes create fresh identities and return references. Pass a typed value,
+  never a live reference. `(r/put! tx "items" (r/list-value))` creates a list.
+- `update-object!` reconciles the complete target with a detached value of
+  matching kind. Omitted keys are deleted. List updates are positional.
+  Rich text on either side requires targeted edits at that text object.
+- Positions are UTF-16 code units. An emoji such as 😀 takes two. Avoid
+  surrogate splits. Use `cursor` and `cursor-position` for stable locations,
+  including `:start` and `:end`. Default deletion affinity is `:after`.
+- `span-index` gives UTF-16 offsets, text under `:value`, active `:marks` and
+  block IDs. Use `(r/span-index body {:include-block-values? true})` to read
+  each block's `:object-id` and detached `:value` under the same lock.
+  `resolve-object` can still find removed markers. Check the index for membership.
+- For an agent, work on a private session replica or fork at the observed
+  heads. Run inference outside the transaction. Validate edits against the
+  version read, then merge or deliver the encoded changes.
+- Keep marker IDs stable with targeted edits. Edit the map from `block-at`
+  in place. Insert a fresh marker with `(r/split-block! tx body index
+  (i/from-clj fields))`, remove a marker with `join-block!`, and use
+  `splice-text!` for text. `replace-block!` creates a new ID.
+- `update-spans!` reconciles visible content without preserving paragraph
+  identity. Even with identical marker counts and attributes, IDs can be
+  replaced or end up attached to different paragraphs. Use it only where
+  marker identity is immaterial. Supply the entire sequence, including all
+  marks and block attributes to keep. Convert detached `spans` with
+  `i/spans->clj` and `i/clj->spans`. `update-text!` rejects block markers.
+- Set expansion on newly created marks to match the editor. For example,
+  `{:default-expand :both :per-mark-expand {"link" :none}}` works as a final
+  argument to `update-spans!`, `create` with a map, composite `put!` and
+  `insert!`, and initialized `split-block!` and `replace-block!`. These
+  default to `:after`. Direct `mark!` defaults to `:none`.
+- `(r/marks body)` returns a vector of plain maps. Destructure `:start`,
+  `:end`, `:name` and `:value` directly. Values retain their Automerge scalar
+  types. `(r/marks-at body index)` returns the active name/value map.
 
 ## Forks, history and conflicts
 
@@ -125,10 +153,11 @@ the application needs explicit acknowledgement checkpoints.
 ## Encoded changes and acknowledged delivery
 
 `apply-changes!` strictly decodes the whole batch before applying it in place.
-Decode errors leave the document unchanged. A native application error may change
-internal state: discard that working replica, reload the last persisted save and
-replay the same encoded changes. Do not retry on a possibly damaged replica or
-re-execute editing callbacks to recreate the changes.
+Use `r/change-input-error?` to identify known bad changes. Inspect `:phase` and
+`:reason` in `ex-data`. Decode errors leave the document unchanged. On an
+application error, discard that replica, reload the last persisted save and
+replay accepted changes. Keep unknown failures distinct from rejected input.
+Do not retry on a possibly damaged replica or recreate changes from callbacks.
 
 Duplicates are harmless. Out-of-order changes can remain queued for dependencies;
 `missing-deps` reports missing hashes and a full save preserves queued changes.
