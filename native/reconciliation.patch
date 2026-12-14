@@ -1,26 +1,3 @@
-diff --git a/rust/automerge/src/automerge.rs b/rust/automerge/src/automerge.rs
---- a/rust/automerge/src/automerge.rs
-+++ b/rust/automerge/src/automerge.rs
-@@ -1934,7 +1934,18 @@
-     ) -> Result<MarkSet, AutomergeError> {
-         let obj = self.exid_to_obj(obj.as_ref())?;
-         let mut iter = self.ops.top_ops(&obj.id, clock).marks();
--        iter.nth(index);
-+        if obj.typ == ObjType::Text {
-+            // Text offsets use the document encoding, as in calculate_marks_slow.
-+            let mut end = 0;
-+            for op in iter.by_ref() {
-+                end += op.width(SequenceType::Text, self.text_encoding());
-+                if end > index {
-+                    break;
-+                }
-+            }
-+        } else {
-+            iter.nth(index);
-+        }
-         match iter.get_marks() {
-             Some(arc) => Ok(arc.as_ref().clone().without_unmarks()),
-             None => Ok(MarkSet::default()),
 diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
 --- a/rust/automerge/src/text_diff.rs
 +++ b/rust/automerge/src/text_diff.rs

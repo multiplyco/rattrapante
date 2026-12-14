@@ -5,10 +5,10 @@ migration guide](../README.md#migration-from-011), [design decisions](design.md)
 and [verification results](verification.md). The upstream pin is unchanged.
 Publication is separate.
 
-The implementation also corrects partial grapheme deletion in the pinned
-`update_spans` diff and UTF-16 indexing in `get_marks_for`. The four fixes
-live in [one local patch](../native/reconciliation.patch).
-Recheck them independently when upgrading Automerge.
+The [upstream #1571 backport](../native/mark-index.patch) supplies indexed
+mark lookup. The [local patch](../native/reconciliation.patch) corrects
+overlapping marks, list truncation and partial grapheme deletion.
+Recheck these independently when upgrading Automerge.
 
 ## Goal
 

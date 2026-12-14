@@ -223,8 +223,11 @@ No new benchmarks, other-platform verification, tagging or publication were run.
 ## 0.2.0 typed values and reconciliation — 2026-12-14
 
 The upstream archive pin is unchanged from 0.1.1.
-The native build applies [the local corrections](../native/reconciliation.patch)
-to that archive. The resulting libraries are required for the new downcalls.
+The native build applies the [mark index backport](../native/mark-index.patch)
+and [three local corrections](../native/reconciliation.patch) to that archive.
+The four files under `rust/automerge` changed by the backport match
+[upstream commit `ddbff5354`](https://github.com/automerge/automerge/commit/ddbff535407e4d28cd2a82eaf6c6add08caa3bdd)
+byte for byte.
 
 | Run | Result |
 | --- | --- |
@@ -232,7 +235,8 @@ to that archive. The resulting libraries are required for the new downcalls.
 | Packaged JAR, macOS ARM64, Corretto 25.0.2 | 68 tests, 812 assertions, zero failures or errors |
 | Same JAR, Linux ARM64, Temurin 25 in Docker | 68 tests, 812 assertions, zero failures or errors |
 | Same JAR, Linux x86-64, Temurin 25 under Docker emulation on ARM64 | 68 tests, 812 assertions, zero failures or errors |
-| Patched Rust core, `cargo +1.90.0 test --locked -p automerge --features utf16-indexing --lib --tests` | 475 passed, one ignored, zero failures |
+| Patched Rust core, `cargo +1.90.0 test --locked -p automerge --features utf16-indexing --lib --tests` | 478 passed, one ignored, zero failures |
+| Rust mark lookup, `cargo +1.90.0 test --locked -p automerge --features utf16-indexing,slow_path_assertions --test text -- get_marks` | 4 passed, zero failures |
 
 The packaged runs used only test sources, dependency JARs and the assembled
 JAR on the classpath. The README and usage skill examples passed on JDK 25.
@@ -257,14 +261,32 @@ conflict resolution, typed copies after GC, malformed buffers and merging
 a historical content rewrite with a human edit. Insertion on both sides of
 a JVM-created link in JS extends the surrounding strong mark only.
 
+The packaged JAR also passed the document, rich-text, reconciliation and
+sync checks against JS 3.6.0-alpha.0 in a separate directory. The only
+assertion changed for that run was the JS `marksAt` expectation below,
+since that prerelease includes the fix. The regular interop test stays
+pinned to 3.5.0.
+
 The new `marks-at` regression failed on the original native library both
 before and after save/load. Stock JS 3.5.0 also returned no mark on the
-`b` in `a😀bc` with a mark over UTF-16 offsets [1,4). The local fix
+`b` in `a😀bc` with a mark over UTF-16 offsets [1,4). The upstream backport
 agrees with the ranges reported by `marks` and the formatted runs from
 `span-index`. A separate JDK 25 check of the packaged JAR compared 2,028
 lookups with expected values across 78 ranges, 13 valid boundaries and
 two document states (live and reloaded). It covered overlapping marks,
 surrogate pairs, a flag, a combining accent and a joined emoji sequence.
+With `slow_path_assertions`, the Rust tests also compare indexed results
+against the operation walk. They cover overlapping and removed marks,
+historical reads, all four text encodings and lookups in a long document.
+
+For a local timing check, each JAR ran in a fresh Corretto 25.0.2 JVM on
+macOS ARM64 with a 128–512 MiB heap. The document held 100,000 ASCII
+characters with the final four marked bold. After 2,000 lookups in a short
+document and 50 at the target position, the median of 101 calls to
+`(r/marks-at text 99999)` was 11.91 ms with the operation walk in
+`a067f78` and 12.25 µs with the indexed backport. Each call checked the
+returned map. These measurements cover a single lookup near the end of
+that document.
 
 A full save produced by the 0.1.1 JAR retains its history and marker ID
 when edited in 0.2.0. Applying the captured delta to another copy preserves

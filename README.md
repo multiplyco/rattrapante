@@ -41,10 +41,12 @@ The native source is **Automerge JS 3.5.0 / Rust core 0.12.0**, commit
 `4d2a8f6bfecfb7f1e4fca126e6d2122ac526f903`. See [native.edn](native.edn).
 `bb native` verifies the source archive checksum, uses our pinned Cargo lockfile,
 builds the official C API as a shared library and checks its ABI layouts.
-The build applies [four local Automerge fixes](native/reconciliation.patch)
-to the verified source and adds our Rust bridge to the C API. Regenerate the
-exact Java bindings with `bb bindings` after changing its exports. Rebuild any
-native path override before using this checkout.
+The build backports [Automerge #1571](native/mark-index.patch) for indexed
+`marks-at` lookups with UTF-16 offsets. It also applies
+[three local reconciliation fixes](native/reconciliation.patch) and adds
+our Rust bridge to the C API. Regenerate the exact Java bindings with
+`bb bindings` after changing its exports. Rebuild any native path override
+before using this checkout.
 Source and compiler outputs stay under `target/`; generated native resources
 are ignored by Git. Meld is not a dependency.
 

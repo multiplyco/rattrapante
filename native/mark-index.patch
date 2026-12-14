@@ -1,0 +1,236 @@
+Upstream: https://github.com/automerge/automerge/commit/ddbff535407e4d28cd2a82eaf6c6add08caa3bdd
+Author: Aran Donohue
+Subject: rust/automerge: Answer get_marks from the mark index
+
+Automerge #1571, restricted to rust/automerge (implementation, API docs and tests).
+
+diff --git a/rust/automerge/src/automerge.rs b/rust/automerge/src/automerge.rs
+index 9d206d989b9c0217a1c9195f7352bc44bf50ae21..52b71e9103743a7c5f78e68928bd623f295b27b1 100644
+--- a/rust/automerge/src/automerge.rs
++++ b/rust/automerge/src/automerge.rs
+@@ -1933,12 +1933,41 @@ impl Automerge {
+         clock: Option<Clock>,
+     ) -> Result<MarkSet, AutomergeError> {
+         let obj = self.exid_to_obj(obj.as_ref())?;
++
++        if clock.is_none() && obj.typ == ObjType::Text {
++            let fast = self.ops().get_marks_fast(&obj.id, index);
++            #[cfg(feature = "slow_path_assertions")]
++            {
++                let slow = self.get_marks_slow(&obj, index, None);
++                assert_eq!(fast, slow, "indexed marks != walked marks");
++            }
++            return Ok(fast);
++        }
++
++        Ok(self.get_marks_slow(&obj, index, clock))
++    }
++
++    fn get_marks_slow(
++        &self,
++        obj: &crate::types::ObjMeta,
++        index: usize,
++        clock: Option<Clock>,
++    ) -> MarkSet {
++        let Some(seq_type) = obj.typ.as_sequence_type() else {
++            return MarkSet::default();
++        };
+         let mut iter = self.ops.top_ops(&obj.id, clock).marks();
+-        iter.nth(index);
+-        match iter.get_marks() {
+-            Some(arc) => Ok(arc.as_ref().clone().without_unmarks()),
+-            None => Ok(MarkSet::default()),
++        let mut pos = 0;
++        while let Some(op) = iter.next() {
++            pos += op.width(seq_type, self.text_encoding());
++            if pos > index {
++                return match iter.get_marks() {
++                    Some(arc) => arc.as_ref().clone().without_unmarks(),
++                    None => MarkSet::default(),
++                };
++            }
+         }
++        MarkSet::default()
+     }
+
+     fn convert_scalar_strings_to_text(&mut self) -> Result<(), AutomergeError> {
+diff --git a/rust/automerge/src/op_set2/op_set.rs b/rust/automerge/src/op_set2/op_set.rs
+index b91c2ead78954bbf85aab309f7e001439bb21d3e..2c5bf1d55910aa84b6ec72fa7747f5dde3df0467 100644
+--- a/rust/automerge/src/op_set2/op_set.rs
++++ b/rust/automerge/src/op_set2/op_set.rs
+@@ -1023,6 +1023,21 @@ impl OpSet {
+         acc.into_iter_no_unmark().collect()
+     }
+
++    pub(crate) fn get_marks_fast(&self, obj: &ObjId, index: usize) -> MarkSet {
++        if !self.cols.index.mark.has_any_marks() {
++            return MarkSet::default();
++        }
++        let range = self.scope_to_obj(obj);
++        let mut widths = self.cols.index.text.iter_range(range);
++        let Some(seek) = widths.advance_prefix(index as u64) else {
++            return MarkSet::default();
++        };
++        let state = self.cols.index.mark.rich_text_at(seek.pos, None);
++        MarkSet::from_query_state(&state)
++            .map(|set| set.as_ref().clone())
++            .unwrap_or_default()
++    }
++
+     pub(crate) fn text(&self, obj: &ObjId, clock: Option<Clock>) -> String {
+         // only the action and value columns are needed: the `TopIter`
+         // skipper jumps between top ops without materializing full ops
+diff --git a/rust/automerge/src/read.rs b/rust/automerge/src/read.rs
+index 5194f94ee19500e7e5963680b47a54e2b835de84..6b55eac8047f8e49d2767f1ebbe28d042d08c62e 100644
+--- a/rust/automerge/src/read.rs
++++ b/rust/automerge/src/read.rs
+@@ -161,6 +161,10 @@ pub trait ReadDoc {
+         heads: &[ChangeHash],
+     ) -> Result<Vec<Mark>, AutomergeError>;
+
++    /// Get the marks covering `index` of a sequence, as at `heads`
++    ///
++    /// `index` counts the same units as [`Self::length()`] and the ranges
++    /// [`Self::marks()`] reports.
+     fn get_marks<O: AsRef<ExId>>(
+         &self,
+         obj: O,
+diff --git a/rust/automerge/tests/text.rs b/rust/automerge/tests/text.rs
+index f64e57fae5b77de64ecaaa42475f73f9778dd3a2..5b96954125d6c38fa28eb2accaa7d001865cea42 100644
+--- a/rust/automerge/tests/text.rs
++++ b/rust/automerge/tests/text.rs
+@@ -1021,3 +1021,134 @@ fn splicing_into_multibyte_characters() {
+     // deleting in the middle of a multi-byte character will delete after
+     assert_eq!(doc3.text(&text).unwrap(), "ABBBBBC");
+ }
++
++/// The `(name, value)` pairs `marks` reports as covering `index`, in the form
++/// `get_marks` returns them.
++fn marks_covering(marks: &[Mark], index: usize) -> Vec<(String, ScalarValue)> {
++    let mut covering = marks
++        .iter()
++        .filter(|m| m.start <= index && index < m.end)
++        .map(|m| (m.name.to_string(), m.value.clone()))
++        .collect::<Vec<_>>();
++    covering.sort_by(|a, b| a.0.cmp(&b.0));
++    covering
++}
++
++fn mark_pairs(marks: &automerge::marks::MarkSet) -> Vec<(String, ScalarValue)> {
++    marks
++        .iter()
++        .map(|(name, value)| (name.to_string(), value.clone()))
++        .collect()
++}
++
++#[test]
++fn get_marks_agrees_with_marks_at_every_index() {
++    let mut doc = AutoCommit::new();
++    let text = doc.put_object(ROOT, "text", ObjType::Text).unwrap();
++    doc.splice_text(&text, 0, 0, "the quick brown fox").unwrap();
++
++    for mark in [
++        Mark::new("bold".into(), true, 0, 9),
++        Mark::new("italic".into(), true, 4, 15),
++        Mark::new("link".into(), ScalarValue::Str("example".into()), 10, 19),
++        Mark::new("bold".into(), ScalarValue::Int(2), 6, 8),
++    ] {
++        doc.mark(&text, mark, ExpandMark::None).unwrap();
++    }
++
++    let heads = doc.get_heads();
++
++    doc.mark(
++        &text,
++        Mark::new("bold".into(), ScalarValue::Null, 2, 5),
++        ExpandMark::None,
++    )
++    .unwrap();
++    doc.splice_text(&text, 19, 0, " jumps over").unwrap();
++
++    let len = doc.length(&text);
++    let marks = doc.marks(&text).unwrap();
++    for index in 0..len + 2 {
++        assert_eq!(
++            mark_pairs(&doc.get_marks(&text, index, None).unwrap()),
++            marks_covering(&marks, index),
++            "marks at index {index}"
++        );
++    }
++
++    let len_at = doc.length_at(&text, &heads);
++    let marks_at = doc.marks_at(&text, &heads).unwrap();
++    for index in 0..len_at + 2 {
++        assert_eq!(
++            mark_pairs(&doc.get_marks(&text, index, Some(&heads)).unwrap()),
++            marks_covering(&marks_at, index),
++            "marks at index {index} at heads"
++        );
++    }
++}
++
++#[test]
++fn get_marks_index_counts_the_same_units_as_marks() {
++    for encoding in [
++        TextEncoding::UnicodeCodePoint,
++        TextEncoding::Utf8CodeUnit,
++        TextEncoding::Utf16CodeUnit,
++        TextEncoding::GraphemeCluster,
++    ] {
++        let mut doc = AutoCommit::new_with_encoding(encoding);
++        let text = doc.put_object(ROOT, "text", ObjType::Text).unwrap();
++        doc.splice_text(&text, 0, 0, "a\u{1f600}bc").unwrap();
++
++        let len = doc.length(&text);
++        doc.mark(
++            &text,
++            Mark::new("bold".into(), true, 1, len),
++            ExpandMark::None,
++        )
++        .unwrap();
++
++        let marks = doc.marks(&text).unwrap();
++        for index in 0..len + 2 {
++            assert_eq!(
++                mark_pairs(&doc.get_marks(&text, index, None).unwrap()),
++                marks_covering(&marks, index),
++                "{encoding:?}: marks at index {index}"
++            );
++        }
++    }
++}
++
++#[test]
++fn get_marks_at_the_end_of_a_long_text() {
++    let mut doc = AutoCommit::new();
++    let text = doc.put_object(ROOT, "text", ObjType::Text).unwrap();
++    doc.splice_text(&text, 0, 0, &"the quick brown fox. ".repeat(10_000))
++        .unwrap();
++
++    let len = doc.length(&text);
++    assert_eq!(len, 210_000);
++    doc.mark(
++        &text,
++        Mark::new("bold".into(), true, len - 4, len),
++        ExpandMark::None,
++    )
++    .unwrap();
++
++    let bold = vec![("bold".to_string(), ScalarValue::Boolean(true))];
++    assert_eq!(
++        mark_pairs(&doc.get_marks(&text, len - 1, None).unwrap()),
++        bold
++    );
++    assert_eq!(
++        mark_pairs(&doc.get_marks(&text, len - 4, None).unwrap()),
++        bold
++    );
++    assert_eq!(
++        mark_pairs(&doc.get_marks(&text, len - 5, None).unwrap()),
++        vec![]
++    );
++    assert_eq!(
++        mark_pairs(&doc.get_marks(&text, len, None).unwrap()),
++        vec![]
++    );
++}

@@ -18,10 +18,11 @@
   The root reference survives rollback.
 - Use `change-input-error?` and structured error data for invalid changes
   and conflicting actor histories.
-- Added native `update-object!` and `update-spans!`. Local fixes to the pinned
-  core cover overlapping marks, list truncation, multi-scalar grapheme
-  deletion and UTF-16 offsets in `marks-at`. Whole-span reconciliation
+- Added native `update-object!` and `update-spans!`. Whole-span reconciliation
   can reassign markers. Use targeted edits to preserve IDs.
+- Kept Automerge 3.5.0 and backported [#1571](https://github.com/automerge/automerge/pull/1571)
+  for indexed `marks-at` lookups with correct UTF-16 offsets. Three local fixes
+  cover overlapping marks, list truncation and multi-scalar grapheme deletion.
   Rebuild the native library when upgrading a source checkout.
 
 ## 0.1.1 — 2026-10-30

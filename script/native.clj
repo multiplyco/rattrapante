@@ -43,10 +43,9 @@
 (defn- prepare-source!
   "Download, verify and unpack the pinned Automerge source, with Rattrapante's bridge."
   []
-  (let [{:keys [archive-url archive-sha256]} native
+  (let [{:keys [archive-url archive-sha256 patches]} native
         archive "target/automerge.tar.gz"
-        patch   "native/reconciliation.patch"
-        recipe  (str archive-sha256 "-" (sha256 patch))
+        recipe  (str/join "-" (cons archive-sha256 (map (comp sha256 :path) patches)))
         marker  (str source-dir "/.rattrapante-source")]
     (fs/create-dirs "target/native")
     (when-not (fs/exists? archive)
@@ -59,8 +58,9 @@
       (when (fs/exists? source-dir) (fs/delete-tree source-dir))
       (fs/create-dirs source-dir)
       (shell "tar" "-xzf" archive "--strip-components=1" "-C" source-dir)
-      ;; Apply the pinned reconciliation fixes. Fail on drift at the next pin.
-      (shell "git" "apply" "--no-index" (str "--directory=" source-dir) patch)
+      ;; Apply in manifest order. Record the recipe only after every patch succeeds.
+      (doseq [{:keys [path]} patches]
+        (shell "git" "apply" "--no-index" (str "--directory=" source-dir) path))
       (spit marker recipe))
     (fs/copy "native/Cargo.lock" (str source-dir "/rust/Cargo.lock") {:replace-existing true})
     (doseq [[source target] {"native/bridge.rs" "rattrapante.rs"

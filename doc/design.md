@@ -41,14 +41,23 @@ temporary file. The override property `rattrapante.native.path` is for developme
 against an ABI-compatible library with the same UTF-16 indexing feature and
 Rattrapante extension exports.
 
-The build applies [a small patch](../native/reconciliation.patch) to the
-verified archive before adding `native/bridge.rs` and `native/input.rs` to
-the C crate. The source cache key includes the patch digest. The generator
+The build applies patches to the verified archive in the order listed in
+[`native.edn`](../native.edn) before adding `native/bridge.rs` and `native/input.rs`
+to the C crate. The source cache key includes the archive digest and each
+patch digest in order. The JAR carries the manifest in `META-INF`. The generator
 discovers the extension exports alongside upstream's. They share the
 `AMresult` ownership model. No Rust layout crosses the boundary.
 
-These local changes apply to the pinned Rust core only. At the next pin,
-test each against pristine upstream before removing the corresponding hunk.
+The [mark lookup backport](../native/mark-index.patch) takes the
+`rust/automerge` implementation, API documentation and tests from
+[Automerge #1571](https://github.com/automerge/automerge/commit/ddbff535407e4d28cd2a82eaf6c6add08caa3bdd).
+For current text, `get_marks` uses the text and mark indexes. For a historical
+query, it walks the operations using their encoded widths. Both paths respect
+UTF-16 positions after a surrogate pair. Remove this patch when the pin
+includes the fix.
+
+The [local reconciliation patch](../native/reconciliation.patch) makes three
+independent corrections. Retest each against pristine upstream at the next pin.
 
 - Coalesce adjacent runs by mark name and value using Automerge's existing
   `MarkAccumulator`. Without that step, replaying overlapping formatting can
@@ -58,9 +67,6 @@ test each against pristine upstream before removing the corresponding hunk.
   `update_object` and to block attributes in `update_spans`.
 - Remove the full encoded width of a deleted or replaced grapheme. A single
   grapheme can contain multiple scalar operations, as in CRLF and joined emoji.
-- Count encoded text widths in `get_marks_for`. The pinned implementation
-  skips one operation per index, which looks too far ahead after a surrogate
-  pair. `marks-at` now agrees with the UTF-16 ranges returned by `marks`.
 
 Spans and patches are explicit copied reads. The extension encodes these variable
 structures as private EDN in an owned string result, parsed with a fixed set of
