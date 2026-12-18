@@ -1,11 +1,11 @@
 # Changelog
 
-## 0.3.0-SNAPSHOT — Unreleased
+## 0.3.0 — 2026-12-18
 
-- Upgrade to Automerge JS 3.6.0 / Rust core 0.13.0. Upstream now includes
+- Upgraded to Automerge JS 3.6.0 / Rust core 0.13.0. Upstream now includes
   [indexed UTF-16 marks](https://github.com/automerge/automerge/pull/1571) and
-  [list shortening](https://github.com/automerge/automerge/pull/1810). Keep the
-  two local fixes for overlapping marks and deleting multi-scalar graphemes.
+  [list shortening](https://github.com/automerge/automerge/pull/1810). The native
+  build retains local fixes for overlapping marks and multi-scalar grapheme deletion.
 - **Breaking change.** Replace `set-author!` with the `:author` option on
   `create`, `load` or `fork`. Historical authors remain intact.
 - Added `author-for-actor` to resolve attribution from document history

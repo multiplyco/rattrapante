@@ -6,13 +6,12 @@ A live document is a mutable replica. Its map, list and text references have
 identity and an owning document. Use `hydrate` for detached Automerge values
 and `co.multiply.rattrapante.interop` for explicit Clojure conversions.
 
-**Development snapshot.** This checkout upgrades to Automerge 3.6.0.
+**0.3.0 upgrades to Automerge 3.6.0 and adds replayable observations.**
 See [Authors and view points](#authors-and-view-points) for the replacement
 for `set-author!` and [Migration from 0.1.1](#migration-from-011) for older code.
 
 ```clojure
-;; Local snapshot coordinate for bb install
-co.multiply/rattrapante {:mvn/version "0.3.0-SNAPSHOT"}
+co.multiply/rattrapante {:mvn/version "0.3.0"}
 ```
 
 ## Build and use locally

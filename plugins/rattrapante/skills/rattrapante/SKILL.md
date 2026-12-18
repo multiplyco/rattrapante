@@ -11,8 +11,7 @@ description: >-
 
 **Repository** [multiplyco/rattrapante](https://github.com/multiplyco/rattrapante)
 
-This skill targets the development checkout of
-`co.multiply/rattrapante {:mvn/version "0.3.0-SNAPSHOT"}`.
+This skill targets `co.multiply/rattrapante {:mvn/version "0.3.0"}`.
 For a Git dependency, pin the commit and run `clojure -X:deps prep` to build
 the host native library and Java bindings. See the README for prerequisites.
 Version 0.2.0 uses `set-author!` and only supports historical reads by heads.
