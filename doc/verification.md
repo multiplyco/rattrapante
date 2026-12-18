@@ -339,3 +339,24 @@ a detached point after the source document is collected.
 
 `bb bindings` generated 193 exact downcalls. `bb build`, `bb format:check`,
 `bb lint`, `bb lint:reflection` and `bb version:check` passed.
+
+### Replayable observations — 2026-12-18
+
+The same live point at change one with a mask boundary at change two yielded
+an empty diff on a lagging replica and a put after delivery. A historical
+fork still omitted the field. `capture-observation` rejected that point as
+`:pending-boundary` before delivery and `:boundary-outside-history` after.
+Tests also cover a queued boundary, concurrent branches, explicit unmasked
+reads and a mask with no visible changes.
+
+The updated source and packaged JAR passed 82 tests and 1,117 assertions on
+macOS ARM64. The JAR passed the same suite on Linux ARM64 and emulated
+Linux x86-64 with the JVM settings above. The seven observation tests also
+passed ten consecutive runs with fresh actor IDs. A seeded schedule of
+30 edits across three authors compares the live content and conflict IDs
+with forks after later masks, merges and a save/load round trip.
+
+`bb interop` checked a JVM observation against the JS view, its clone and
+the clone's materialized content. The new bridge brings the generated
+downcall count to 194. Build, lint, formatting, reflection and version
+checks passed.

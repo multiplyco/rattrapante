@@ -11,6 +11,9 @@
 - Capture local visibility with `view-point` and `view-at`. Pass view points
   or heads to `fork` and `diff`. Added `mask-author!`, `reveal-author!`,
   `author-masked?` and the `:write-frontier` option on `load`.
+- Use `capture-observation` for citations. It returns a view point only when
+  the selected history contains every mask boundary. Pending boundaries and
+  boundaries outside that history have distinct error reasons.
 - Git dependency prep builds the host native library as well as Java support.
   Run `bb native` and `bb java` after updating a source checkout.
 

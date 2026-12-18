@@ -125,12 +125,21 @@ version before relying on an API from this skill.
   `(r/load saved {:author id})`. IDs are opaque byte arrays. `(r/author doc)`
   returns a copy or nil. A full fork inherits the local author. Switch with
   `(r/fork doc {:author other-id})`, or use `{:author nil}` to clear it.
-- Store `(r/view-point doc)` with a citation. This captures an EDN map of
-  `:heads` and `:write-frontier` (hex author ID → inclusive boundary heads).
-  Two views at identical heads can show different values. Compare complete
-  points with `=`. Preserve an explicit empty frontier when translating to
-  JavaScript's `writeFrontier`. Bare heads or a point missing its frontier
-  follow current masks. `(r/view-at doc at)` resolves them to a complete point.
+- For citations, use `(r/capture-observation doc)` or pass heads or a view
+  point as the second argument. Store the returned EDN map of `:heads` and
+  `:write-frontier` (hex author ID → inclusive boundary heads) with the
+  document ID. Read from `(r/fork doc point)` so a concurrent write cannot
+  change what you cite. Keep the underlying history for replay.
+- If `ex-data` has `:type :rattrapante/unreplayable-observation`, inspect
+  `:reason`, `:boundary` and `:heads`. For `:pending-boundary`, wait for the
+  change and capture again. For `:boundary-outside-history`, the selected
+  history omits a known boundary. Do not silently drop masks or cite a
+  different version.
+- `(r/view-point doc)` and `(r/view-at doc at)` allow pending boundaries.
+  Their results may read differently after a merge or on a historical fork.
+  Bare heads follow current masks. An explicit empty frontier fixes an
+  unmasked view. Preserve it when translating to JavaScript's `writeFrontier`.
+  An empty vector for one author hides all that author's changes.
 - Read historical content through `(r/fork doc point)`. It makes an independent
   writable replica. For model edits use `(r/fork doc point {:author id})`,
   resolve IDs there and submit the fork's changes. Historical forks default
@@ -146,6 +155,8 @@ version before relying on an API from this skill.
 - `diff` returns visible-state patches between heads or view points. It does
   not advance a cursor. Use heads for replication checkpoints and encoded
   changes or the peer protocol to sync.
+- `change-info` reports the `:author` assignment on the change that carries it.
+  Later changes from the same actor can omit this field's value.
 
 ## Persistence
 

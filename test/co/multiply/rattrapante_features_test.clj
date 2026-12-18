@@ -174,6 +174,17 @@
       (is (= 1 (r/cursor-position text after))))))
 
 
+(deftest cursor-from-another-object-is-a-recoverable-error
+  (let [doc (r/create (r/map-value {"a" (r/text-value "A😀B") "b" (r/text-value "CDEF")}))
+        a (r/get doc "a")
+        b (r/get doc "b")
+        token (r/cursor a 3)]
+    (is (= :rattrapante/native-error (:type (ex-data (failure #(r/cursor-position b token))))))
+    (is (= 3 (r/cursor-position a token)))
+    (r/with-change [tx doc] (r/splice-text! tx b 0 1 "X"))
+    (is (= "XDEF" (r/text b)))))
+
+
 (deftest rich-text-blocks-and-object-addresses
   (let [[doc text] (plain-text "Hello 😀")
         block (r/with-change [tx doc]
@@ -387,6 +398,19 @@
     (is (= [1 2 3] (vec (r/author doc))))))
 
 
+(deftest change-info-reports-the-encoded-author-assignment
+  (let [id (byte-array [42])
+        doc (r/create {:author id})]
+    (doseq [n [1 2 3]] (r/with-change [tx doc] (r/put! tx "n" n)))
+    (let [loaded (r/load (r/save doc))
+          changes (mapv r/change-info (r/changes-since loaded []))]
+      (is (= [1 2 3] (mapv :seq changes)))
+      (is (= #{(r/actor-id doc)} (set (map :actor changes))))
+      (is (= [[42] nil nil] (mapv #(some-> % :author vec) changes)))
+      (r/mask-author! loaded id [(:hash (first changes))])
+      (is (= 1 (r/get loaded "n"))))))
+
+
 (deftest citations-pin-visibility-at-identical-heads
   (let [author (byte-array [10 -1])
         doc (r/create {:author author})
@@ -429,6 +453,7 @@
             (r/put! tx "rollback" true)
             (doseq [op [#(r/mask-author! doc author []) #(r/reveal-author! doc author)
                         #(r/view-point doc) #(r/view-at doc visible) #(r/fork doc visible)
+                        #(r/capture-observation doc) #(r/capture-observation doc visible)
                         #(r/diff doc visible)]]
               (is (thrown? Exception (op))))
             (throw (ex-info "rollback" {})))))
@@ -449,6 +474,7 @@
                 {:heads [] :write-frontier {"a" []}} {:heads [] :write-frontier {"aa" ["bad"]}}
                 {:heads [] :write-frontier {"ab" [] "AB" []}} ["bad"] unknown]]
       (is (thrown? Exception (r/view-at doc at)))
+      (is (thrown? Exception (r/capture-observation doc at)))
       (is (thrown? Exception (r/fork doc at)))
       (is (thrown? Exception (r/diff doc [] at))))
     (doseq [opts [{:author "abc"} {:author []} {:typo 1}]]
@@ -479,7 +505,7 @@
                      (dotimes [_ 100]
                        (r/reveal-author! doc b)
                        (r/mask-author! doc b [])))
-            captured (repeatedly 100 #(r/view-point doc))]
+            captured (repeatedly 100 #(r/capture-observation doc))]
         (is (every? #{masked (assoc masked :write-frontier {"01" heads})} captured))
         @writer
         (is (= masked (r/view-point doc)))))))

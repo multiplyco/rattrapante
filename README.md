@@ -241,8 +241,8 @@ its marker even if the two paragraphs have identical attributes.
     (r/merge! doc agent)))
 ```
 
-For delayed work use `(r/fork doc observed-point)` with a captured
-`(r/view-point doc)`. Keep the fork private while
+For delayed work use `(r/fork doc observed-point)` with a checked
+`(r/capture-observation doc)`. Keep the fork private while
 planning and applying the edits. If others can write to the target, recheck
 positions and IDs inside the change. Send the actual changes to peers.
 
@@ -359,18 +359,20 @@ Use `(r/fork doc {:author other-id})` to change identity or `{:author nil}`
 to write anonymously. Historical forks start anonymous unless you supply
 `(r/fork doc point {:author id})`. Each fork gets a fresh actor.
 
-History heads identify changes. A **view point** also captures which changes
-were visible. Store the complete map with a citation and use it to fork a
-private replica when reading the citation later.
+History heads identify changes. A **view point** also records the author
+masks used to read them. For a citation, use `capture-observation` to check
+that the selected history contains every mask boundary. Store the returned
+map with the document ID. Read the citation from a fork at that point,
+including on the first read if other writers can edit the source.
 
 ```clojure
 (let [id (byte-array [42])
       report (r/create (r/map-value {"rate" "12%"}) {:author id})
       boundary (r/heads report)]
   (r/with-change [tx report] (r/put! tx "rate" "14%"))
-  (let [full (r/view-point report)]
+  (let [full (r/capture-observation report)]
     (r/mask-author! report id boundary)
-    (let [review (r/view-point report)]
+    (let [review (r/capture-observation report)]
       (assert (= (:heads full) (:heads review)))
       (assert (= {"2a" boundary} (:write-frontier review)))
       (assert (= "14%" (r/get (r/fork report full) "rate")))
@@ -379,18 +381,38 @@ private replica when reading the citation later.
       (assert (= ["14%"] (mapv :value (r/diff report review full)))))))
 ```
 
-`view-point` captures the heads and write frontier under one lock. The
-frontier maps lowercase hexadecimal author IDs to inclusive boundary heads.
-Use `=` on captured maps. For JS interop, translate `:write-frontier` to
-`writeFrontier` and preserve empty maps. `(r/view-at doc at)` resolves heads
-or a map with `:heads` into a complete view point. Omitting `:write-frontier`
-uses the document's current masks. An explicit `{}` keeps the view unmasked.
+| Read | Current | Selected heads or view point |
+| --- | --- | --- |
+| Live visibility, including pending masks | `(r/view-point doc)` | `(r/view-at doc at)` |
+| Checked for replay from the selected history | `(r/capture-observation doc)` | `(r/capture-observation doc at)` |
+
+Both return ordinary EDN maps. The write frontier maps lowercase hexadecimal
+author IDs to inclusive boundary heads. Bare heads or a map with only `:heads`
+use the document's current masks. An explicit `:write-frontier {}` fixes an
+unmasked view. A frontier of `{"2a" []}` hides all changes by author `2a`.
+For JS interop, translate `:write-frontier` to `writeFrontier` and preserve
+empty maps and vectors.
+
+`capture-observation` resolves the point and checks it under one lock.
+On failure, `ex-data` with `:type :rattrapante/unreplayable-observation`
+includes the offending `:boundary` hash, selected `:heads` and a `:reason`.
+
+| Reason | Meaning |
+| --- | --- |
+| `:pending-boundary` | The replica has yet to apply a boundary change. Wait for delivery and capture a fresh observation. |
+| `:boundary-outside-history` | The boundary exists on the replica but a fork at the selected heads would omit it. Select history containing the boundary or decline the citation. |
+
+Keep the document history available for replay. A checked point contains
+neither content nor changes. If either check fails, dropping the frontier
+could expose hidden content.
 
 `mask-author!` hides changes by that author after the boundary. Pass `[]`
 to hide all their changes. Check with `author-masked?` and undo with
 `reveal-author!`. A missing boundary can arrive later. Until then only known
-boundary heads grant visibility. A historical fork contains just the history
-reachable from its heads, so a later boundary may be missing there too.
+boundary heads grant visibility. A live point can therefore show different
+content after a merge. A historical fork contains only the history reachable
+from its heads. A later boundary may be present for `diff` on the source
+and missing in that fork.
 Masks are local display state. Hidden changes still save and sync. To restore
 masks on load, pass `{:write-frontier (:write-frontier point)}`. Keep using
 bare heads for replication checkpoints.
@@ -403,6 +425,8 @@ lock. Patches have `:object-id`, a `:path` of
 `:delete-seq` and `:mark`. Object values carry `:object-id` and `:object-type`;
 scalar values retain their Clojure types. Patches describe visible state, while
 encoded changes replicate history. Diffing does not advance an implicit cursor.
+In `change-info`, `:author` records the assignment encoded in that change.
+Later changes by the same actor can omit it even when the actor has an author.
 
 ## Persistence and sync
 

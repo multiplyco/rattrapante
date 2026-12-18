@@ -24,7 +24,12 @@ if (process.argv[2] === 'document') {
   const visible = A.getViewPoint(doc);
   const masked = {heads: [head], writeFrontier: {[author]: [limit]}};
   assert.deepEqual(visible, {heads: [head], writeFrontier: {}});
-  assert.equal(A.view(doc, masked).rate, 12);
+  const cited = A.view(doc, masked);
+  assert.equal(cited.rate, 12);
+  const replay = A.clone(cited);
+  assert.equal(replay.rate, 12);
+  assert.deepEqual(A.toJS(replay), {rate: 12});
+  assert.deepEqual(A.getViewPoint(replay), masked);
   assert.equal(A.view(doc, visible).rate, 14);
   const review = A.maskAuthor(doc, author, [limit]);
   assert.deepEqual(A.getViewPoint(review), masked);

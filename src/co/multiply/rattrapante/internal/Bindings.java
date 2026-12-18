@@ -839,6 +839,12 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
+    private static final MethodHandle H_AMrCaptureObservation = FFM.downcall("AMrCaptureObservation", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
+    public static MemorySegment AMrCaptureObservation(MemorySegment doc, MemorySegment at) {
+        try { return (MemorySegment) H_AMrCaptureObservation.invokeExact(doc, at); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
     private static final MethodHandle H_AMrChangeAuthor = FFM.downcall("AMrChangeAuthor", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
     public static MemorySegment AMrChangeAuthor(MemorySegment change) {
         try { return (MemorySegment) H_AMrChangeAuthor.invokeExact(change); }

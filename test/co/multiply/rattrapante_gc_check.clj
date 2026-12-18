@@ -79,7 +79,7 @@
   (let [author (byte-array [1])
         doc (r/create (r/map-value {"rate" 12}) {:author author})]
     (r/mask-author! doc author [])
-    [(r/view-point doc) (r/save doc) (WeakReference/new doc)]))
+    [(r/capture-observation doc) (r/save doc) (WeakReference/new doc)]))
 
 
 (defn- retain-point

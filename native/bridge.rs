@@ -14,6 +14,7 @@ use crate::{
 };
 use am::{transaction::Transactable, ReadDoc};
 use automerge as am;
+use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
 
 mod input;
@@ -406,12 +407,7 @@ fn write_heads(out: &mut String, heads: &[am::ChangeHash]) {
     out.push(']');
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn AMrViewPoint(doc: *mut AMdoc, at: AMbyteSpan) -> *mut AMresult {
-    let point = match checked_point(to_doc_mut!(doc), &at) {
-        Ok(p) => p,
-        Err(e) => return error(e),
-    };
+fn point_result(point: &am::ViewPoint) -> *mut AMresult {
     let mut out = String::from("{:heads ");
     write_heads(&mut out, point.heads());
     out.push_str(" :write-frontier {");
@@ -424,6 +420,77 @@ pub unsafe extern "C" fn AMrViewPoint(doc: *mut AMdoc, at: AMbyteSpan) -> *mut A
     }
     out.push_str("}}");
     edn(out)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AMrViewPoint(doc: *mut AMdoc, at: AMbyteSpan) -> *mut AMresult {
+    match checked_point(to_doc_mut!(doc), &at) {
+        Ok(point) => point_result(&point),
+        Err(e) => error(e),
+    }
+}
+
+// A fork retains only the selected heads and their ancestors. A boundary missing
+// from that closure could change the visible content as more history arrives.
+fn observation_failure(
+    doc: &am::Automerge,
+    point: &am::ViewPoint,
+) -> Option<(&'static str, am::ChangeHash)> {
+    let mut needed: BTreeSet<_> = point
+        .write_frontier()?
+        .get_write_frontier()
+        .values()
+        .flatten()
+        .copied()
+        .collect();
+    if needed.is_empty() {
+        return None;
+    }
+    // Applied changes are all reachable from the current heads. Queued
+    // changes have no metadata yet. Report a deterministic pending hash first.
+    for boundary in &needed {
+        if doc.get_change_meta_by_hash(boundary).is_none() {
+            return Some((":pending-boundary", *boundary));
+        }
+    }
+    if point.heads() == doc.get_heads() {
+        return None;
+    }
+    // Walk the dependency graph once, without rebuilding a historical replica
+    // or decoding operations. Stop as soon as every boundary has been found.
+    let mut stack = point.heads().to_vec();
+    let mut seen = HashSet::new();
+    while let Some(hash) = stack.pop() {
+        if !seen.insert(hash) {
+            continue;
+        }
+        needed.remove(&hash);
+        if needed.is_empty() {
+            return None;
+        }
+        if let Some(change) = doc.get_change_meta_by_hash(&hash) {
+            stack.extend(change.deps);
+        }
+    }
+    needed
+        .first()
+        .map(|hash| (":boundary-outside-history", *hash))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AMrCaptureObservation(doc: *mut AMdoc, at: AMbyteSpan) -> *mut AMresult {
+    let doc = to_doc_mut!(doc);
+    let point = match checked_point(doc, &at) {
+        Ok(point) => point,
+        Err(e) => return error(e),
+    };
+    if let Some((reason, hash)) = observation_failure(doc.document(), &point) {
+        let mut out = format!("{{:reason {reason} :boundary \"{hash}\" :heads ");
+        write_heads(&mut out, point.heads());
+        out.push('}');
+        return edn(out);
+    }
+    point_result(&point)
 }
 
 /// Validate Unicode scalar boundaries without copying the complete text.

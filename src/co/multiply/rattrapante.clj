@@ -1122,30 +1122,52 @@
 
 
 (defn- read-point
-  [doc at]
+  [doc at read-native]
   (document-op doc
     (fn [^Document doc]
       (with-open [arena (Arena/ofConfined)]
-        (structured-result (Bindings/AMrViewPoint (.-pointer doc) (ffi/span arena at)))))))
+        (structured-result (read-native (.-pointer doc) (ffi/span arena at)))))))
 
 
 (defn view-point
   "Atomically capture {:heads [...] :write-frontier {author-hex [heads ...]}}.
-  This detached map pins local visibility for later fork and diff calls."
+  A pending boundary can resolve later. Use capture-observation for citations."
   [doc]
-  (read-point doc nil))
+  (read-point doc nil Bindings/AMrViewPoint))
 
 
 (defn view-at
   "Resolve heads or a view point against this document. Omitted :write-frontier
-  uses current visibility. An explicit frontier, including {}, stays fixed."
+  uses current masks. An explicit frontier, including {}, stays fixed. A
+  boundary outside the selected history can be missing in a historical fork."
   [doc at]
-  (read-point doc (input/view-point at)))
+  (read-point doc (input/view-point at) Bindings/AMrViewPoint))
+
+
+(defn- observation
+  [doc at]
+  (let [point (read-point doc at Bindings/AMrCaptureObservation)]
+    (when (:reason point)
+      (throw (ex-info "Cannot replay a view with a mask boundary outside its history"
+               (assoc point :type :rattrapante/unreplayable-observation))))
+    point))
+
+
+(defn capture-observation
+  "Capture a replayable view point under the document lock. Pass heads or a
+  view point to select history, or omit at for the current view. Every mask
+  boundary must be reachable from the selected heads. Otherwise throws with
+  :reason :pending-boundary or :boundary-outside-history, :boundary and :heads.
+  Store the returned map and read (fork doc point) to reproduce the observation."
+  ([doc] (observation doc nil))
+  ([doc at] (observation doc (input/view-point at))))
 
 
 (defn change-info
   "Decode an encoded change into copied metadata. :time is epoch seconds;
-  :actor, :hash and :deps are hexadecimal. Does not retain native state."
+  :actor, :hash and :deps are hexadecimal. :author is the assignment carried
+  by this change. Later changes by the same actor can omit it. Does not retain
+  native state."
   [data]
   (with-open [arena (Arena/ofConfined)]
     (ffi/result (ffi/change-result arena data)

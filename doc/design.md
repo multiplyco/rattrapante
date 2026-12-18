@@ -211,6 +211,21 @@ an optional frontier. Absence follows the document, while a zero entry count
 specifies unmasked visibility. Upstream normalizes head sets. Unknown history
 heads fail, but a mask boundary can be pending until the change arrives.
 
+`capture-observation` resolves and checks a point under the document lock.
+For current heads every applied change is reachable, so it only has to check
+that all distinct boundary hashes have applied metadata. A queued change is
+still pending. For historical heads the bridge follows dependencies from the
+selected heads, visiting each change at most once until it has found every
+boundary or exhausted the history. It reads metadata without decoding change
+operations or constructing a fork. Unmasked and fully hidden authors require
+no boundary lookups.
+
+This condition makes visibility reproducible on a fork with the selected
+history, including after reload and later merges. A boundary reached from
+any selected head suffices. A known boundary on a concurrent branch does
+not. Rejection keeps the requested masks intact. Live `view-point`, `view-at`,
+`diff` and `fork` retain the upstream semantics for unresolved boundaries.
+
 Historical forks use Automerge's `fork_at` and contain only the selected
 history. Changing the author of such a fork requires a second, full fork.
 Use a full fork to carry the current author forward. Visibility affects
