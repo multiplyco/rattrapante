@@ -19,8 +19,9 @@ if (process.argv[2] === 'document') {
   fs.writeFileSync('target/interop/javascript.automerge', A.save(doc));
   console.log('Automerge 3.6.0 read and edited the Clojure document.');
 } else if (process.argv[2] === 'view-point') {
-  const [head, author, limit] = process.argv.slice(3);
-  const doc = A.load(fs.readFileSync('target/interop/view-clojure.automerge'), {author: '02'});
+  const [head, author, limit, actor] = process.argv.slice(3);
+  const doc = A.load(fs.readFileSync('target/interop/view-clojure.automerge'), {actor: 'ab12', author: '02'});
+  assert.equal(A.getAuthorForActor(doc, actor), author);
   const visible = A.getViewPoint(doc);
   const masked = {heads: [head], writeFrontier: {[author]: [limit]}};
   assert.deepEqual(visible, {heads: [head], writeFrontier: {}});

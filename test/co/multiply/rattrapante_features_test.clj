@@ -407,8 +407,64 @@
       (is (= [1 2 3] (mapv :seq changes)))
       (is (= #{(r/actor-id doc)} (set (map :actor changes))))
       (is (= [[42] nil nil] (mapv #(some-> % :author vec) changes)))
+      (is (= [[42] [42] [42]] (mapv #(vec (r/author-for-actor loaded (:actor %))) changes)))
       (r/mask-author! loaded id [(:hash (first changes))])
       (is (= 1 (r/get loaded "n"))))))
+
+
+(deftest actor-attribution-follows-the-replicas-history
+  (let [doc (r/create (r/map-value {"n" 1}) {:author (byte-array [0 -1])})
+        original (r/actor-id doc)
+        base (r/heads doc)
+        peer (r/fork doc {:author (byte-array [2])})
+        other (r/actor-id peer)
+        anonymous (r/fork doc {:author nil})]
+    (r/with-change [tx peer] (r/put! tx "note" "😀"))
+    (r/with-change [tx anonymous] (r/put! tx "review" true))
+    (is (nil? (r/author-for-actor doc other)))
+    (is (= [0 -1] (vec (r/author-for-actor peer original))))
+    (r/merge! doc peer)
+    (r/merge! doc anonymous)
+    (r/mask-author! doc (byte-array [2]) [])
+    (is (nil? (r/get doc "note")))
+    (let [before (r/fork doc base)]
+      (is (= [0 -1] (vec (r/author-for-actor before original))))
+      (is (nil? (r/author-for-actor before other))))
+    (doseq [copy [doc (r/fork doc) (r/load (r/save doc))]]
+      (is (= [0 -1] (vec (r/author-for-actor copy original))))
+      (is (nil? (r/author-for-actor copy (r/actor-id anonymous))))
+      (let [result (r/author-for-actor copy other)]
+        (is (= [2] (vec result)))
+        (aset-byte result 0 (byte 99))
+        (is (= [2] (vec (r/author-for-actor copy other))))))))
+
+
+(deftest actor-attribution-requires-a-committed-assignment
+  (let [doc (r/create {:author (byte-array 0)})
+        actor (r/actor-id doc)
+        escaped (atom nil)]
+    (is (nil? (r/author-for-actor doc actor)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"abort"
+          (r/with-change [tx doc]
+            (reset! escaped tx)
+            (r/put! tx "n" 1)
+            (is (nil? (r/author-for-actor doc actor)))
+            (throw (ex-info "abort" {})))))
+    (is (thrown? Exception (r/author-for-actor @escaped actor)))
+    (is (nil? (r/author-for-actor doc actor)))
+    (r/with-change [tx doc] (r/put! tx "n" 2))
+    (let [result (r/author-for-actor doc actor)]
+      (is (bytes? result))
+      (is (empty? result)))))
+
+
+(deftest actor-id-validation
+  (let [doc (r/create)]
+    (doseq [unknown ["" "00" "abCD" (apply str (repeat 66 "0"))]]
+      (is (nil? (r/author-for-actor doc unknown))))
+    (doseq [bad [nil 123 :abc (byte-array [1]) "a" "zz" "0x12" "00 1" "😀"]]
+      (is (= :rattrapante/invalid-operation
+             (:type (ex-data (failure #(r/author-for-actor doc bad)))))))))
 
 
 (deftest citations-pin-visibility-at-identical-heads

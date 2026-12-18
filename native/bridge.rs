@@ -94,6 +94,13 @@ pub unsafe extern "C" fn AMrAuthor(doc: *const AMdoc) -> *mut AMresult {
     optional_bytes(to_doc!(doc).get_author().map(|a| a.as_bytes()))
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn AMrAuthorForActor(doc: *const AMdoc, actor: AMbyteSpan) -> *mut AMresult {
+    let actor = am::ActorId::from(<&[u8]>::from(&actor));
+    let author = to_doc!(doc).get_author_for_actor(&actor);
+    optional_bytes(author.as_ref().map(|a| a.as_bytes()))
+}
+
 fn author_id(bytes: &AMbyteSpan) -> am::Author<'static> {
     am::Author::from(Vec::<u8>::from(bytes))
 }

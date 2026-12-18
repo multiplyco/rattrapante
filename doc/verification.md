@@ -360,3 +360,19 @@ with forks after later masks, merges and a save/load round trip.
 the clone's materialized content. The new bridge brings the generated
 downcall count to 194. Build, lint, formatting, reflection and version
 checks passed.
+
+### Actor attribution — 2026-12-18
+
+`author-for-actor` resolves the same author across successive changes even
+when `change-info` only reports an assignment on the first. Tests cover
+anonymous actors, empty author bytes, invalid hex, rollback, delayed
+dependencies, forks, merges, masking, save/load, sync and defensive copies
+after GC. JS 3.6.0 resolved an actor from a JVM document and the JVM resolved
+a two-byte JS actor using uppercase hex. Separate round trips also passed
+with zero-byte and 33-byte actor IDs.
+
+The source suite and packaged JAR passed 85 tests and 1,162 assertions on
+macOS ARM64. The JAR passed the same suite on Linux ARM64 and emulated
+Linux x86-64 with the JVM settings above. `bb bindings` generated 195 exact
+downcalls. Build, JS interop, lint, formatting, reflection and version
+checks passed.

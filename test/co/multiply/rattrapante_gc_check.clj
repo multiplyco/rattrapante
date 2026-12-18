@@ -79,14 +79,16 @@
   (let [author (byte-array [1])
         doc (r/create (r/map-value {"rate" 12}) {:author author})]
     (r/mask-author! doc author [])
-    [(r/capture-observation doc) (r/save doc) (WeakReference/new doc)]))
+    [(r/capture-observation doc) (r/save doc)
+     (r/author-for-actor doc (r/actor-id doc)) (WeakReference/new doc)]))
 
 
 (defn- retain-point
   []
-  (let [[point saved weak] (detached-point)]
+  (let [[point saved author weak] (detached-point)]
     (await-empty)
     (assert (nil? (WeakReference/.get weak)))
+    (assert (= [1] (vec author)))
     (let [loaded (r/load saved)
           review (r/fork loaded point)]
       (assert (= 12 (r/get loaded "rate")))
@@ -98,7 +100,8 @@
   []
   ;; Request a collection alongside every 50 reads. A timer can force
   ;; thousands of full GCs before the reader finishes on an emulated JVM.
-  (let [doc (r/create)
+  (let [doc (r/create {:author (byte-array [42])})
+        actor (r/actor-id doc)
         requests (SynchronousQueue/new)
         gc-thread (doto (Thread/new ^Runnable #(while (SynchronousQueue/.take requests) (System/gc)))
                     (Thread/.setDaemon true) (Thread/.start))]
@@ -110,6 +113,7 @@
         (let [obj (r/get doc "child")]
           (assert (= 42 (r/get obj "n"))))
         (when (zero? (mod i 100))
+          (assert (= [42] (vec (r/author-for-actor doc actor))))
           (assert (= {"child" {"n" 42}} (i/plain-data (r/hydrate (r/load (r/save doc))))))))
       (finally (SynchronousQueue/.put requests false) (Thread/.join gc-thread)))))
 

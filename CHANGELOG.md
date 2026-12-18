@@ -8,6 +8,8 @@
   two local fixes for overlapping marks and deleting multi-scalar graphemes.
 - **Breaking change.** Replace `set-author!` with the `:author` option on
   `create`, `load` or `fork`. Historical authors remain intact.
+- Added `author-for-actor` to resolve attribution from document history
+  when a change omits the original author assignment.
 - Capture local visibility with `view-point` and `view-at`. Pass view points
   or heads to `fork` and `diff`. Added `mask-author!`, `reveal-author!`,
   `author-masked?` and the `:write-frontier` option on `load`.

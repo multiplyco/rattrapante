@@ -102,9 +102,11 @@
         peer (r/create)]
     (r/apply-changes! peer [second-change])
     (is (= one (r/missing-deps peer)))
+    (is (nil? (r/author-for-actor peer (r/actor-id doc))))
     (r/mask-author! peer id two)
     (is (= :pending-boundary (:reason (refusal peer))))
     (r/apply-changes! peer [first-change])
+    (is (= [1] (vec (r/author-for-actor peer (r/actor-id doc)))))
     (is (= {:heads two :write-frontier {"01" two}} (r/capture-observation peer)))))
 
 

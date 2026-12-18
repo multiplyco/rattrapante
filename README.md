@@ -359,6 +359,14 @@ Use `(r/fork doc {:author other-id})` to change identity or `{:author nil}`
 to write anonymously. Historical forks start anonymous unless you supply
 `(r/fork doc point {:author id})`. Each fork gets a fresh actor.
 
+For edit history, use `(r/author-for-actor doc (:actor (r/change-info change)))`.
+The `:author` field in `change-info` only reports an assignment encoded in that
+change. Later changes by the same actor can omit it. The lookup takes a
+hexadecimal actor ID and returns a fresh byte array, or nil if that actor
+is anonymous or unknown to this replica. It works even when the author is
+masked. A fresh actor has no assignment in history until its first change
+is committed or received.
+
 History heads identify changes. A **view point** also records the author
 masks used to read them. For a citation, use `capture-observation` to check
 that the selected history contains every mask boundary. Store the returned
@@ -425,8 +433,6 @@ lock. Patches have `:object-id`, a `:path` of
 `:delete-seq` and `:mark`. Object values carry `:object-id` and `:object-type`;
 scalar values retain their Clojure types. Patches describe visible state, while
 encoded changes replicate history. Diffing does not advance an implicit cursor.
-In `change-info`, `:author` records the assignment encoded in that change.
-Later changes by the same actor can omit it even when the actor has an author.
 
 ## Persistence and sync
 

@@ -155,8 +155,10 @@ version before relying on an API from this skill.
 - `diff` returns visible-state patches between heads or view points. It does
   not advance a cursor. Use heads for replication checkpoints and encoded
   changes or the peer protocol to sync.
-- `change-info` reports the `:author` assignment on the change that carries it.
-  Later changes from the same actor can omit this field's value.
+- For edit history, use `(r/author-for-actor doc (:actor (r/change-info change)))`.
+  The hexadecimal actor ID resolves to copied author bytes, even for masked
+  authors. Unknown and anonymous actors return nil. The assignment must have
+  reached this replica. Later changes can omit `:author` in `change-info`.
 
 ## Persistence
 

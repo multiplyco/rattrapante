@@ -125,7 +125,7 @@
     (OutputStream/.write out ^bytes (r/bytes doc)))
   (let [{:keys [heads write-frontier] :as point} (r/capture-observation doc)
         [[id [limit]]] (seq write-frontier)
-        {:keys [exit err]} (shell/sh "node" "script/interop.cjs" "view-point" (first heads) id limit)]
+        {:keys [exit err]} (shell/sh "node" "script/interop.cjs" "view-point" (first heads) id limit (r/actor-id doc))]
     (assert (zero? exit) err)
     (let [loaded (r/load (Files/readAllBytes (File/.toPath (io/file "target/interop/view-javascript.automerge"))))]
       (assert (= 14 (r/get loaded "rate")))
@@ -133,6 +133,8 @@
       (assert (= 12 (r/get (r/fork loaded point) "rate")))
       (assert (true? (r/get loaded "reviewed")))
       (r/mask-author! loaded (byte-array [2]) [])
+      (assert (= [2] (vec (r/author-for-actor loaded "AB12"))))
+      (assert (= [10 -1] (vec (r/author-for-actor loaded (r/actor-id doc)))))
       (assert (nil? (r/get loaded "reviewed"))))))
 
 

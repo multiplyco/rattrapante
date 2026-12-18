@@ -61,6 +61,7 @@
                  (r/marks (r/get committed "body"))))
           (doseq [replica [alice bob model server-a server-b]]
             (is (= (set (r/heads committed)) (set (r/heads replica))))
+            (is (= [1 2 3] (vec (r/author-for-actor replica (r/actor-id model)))))
             (is (= {"body" "Hi: hello universe" "edits" 3 "reviewed" true}
                    (i/plain-data (r/hydrate replica))))
             (is (= (r/marks (r/get committed "body"))

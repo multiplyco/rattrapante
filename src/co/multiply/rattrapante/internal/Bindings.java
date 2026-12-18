@@ -833,6 +833,12 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
+    private static final MethodHandle H_AMrAuthorForActor = FFM.downcall("AMrAuthorForActor", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
+    public static MemorySegment AMrAuthorForActor(MemorySegment doc, MemorySegment actor) {
+        try { return (MemorySegment) H_AMrAuthorForActor.invokeExact(doc, actor); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
     private static final MethodHandle H_AMrBlock = FFM.downcall("AMrBlock", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
     public static MemorySegment AMrBlock(MemorySegment doc, MemorySegment obj, long index) {
         try { return (MemorySegment) H_AMrBlock.invokeExact(doc, obj, index); }

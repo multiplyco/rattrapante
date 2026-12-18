@@ -1088,6 +1088,23 @@
   (on-doc doc #(optional-bytes (Bindings/AMrAuthor (.-pointer ^Document %)))))
 
 
+(defn author-for-actor
+  "Look up a hexadecimal actor ID from actor-id or change-info in this document.
+  Return copied author bytes, or nil for an unknown or anonymous actor.
+  The assignment becomes available with the actor's first committed change.
+  Masking an author does not hide their attribution."
+  [doc actor-id]
+  (when-not (string? actor-id) (fail "Expected a hexadecimal actor ID" {}))
+  (let [actor (try
+                (ffi/unhex actor-id)
+                (catch IllegalArgumentException _
+                  (fail "Expected a hexadecimal actor ID" {:actor actor-id})))]
+    (on-doc doc
+      (fn [^Document doc]
+        (with-open [arena (Arena/ofConfined)]
+          (optional-bytes (Bindings/AMrAuthorForActor (.-pointer doc) (ffi/span arena actor))))))))
+
+
 (defn- with-author
   [doc author f]
   (when-not (bytes? author) (fail "Expected author bytes" {}))
@@ -1166,8 +1183,8 @@
 (defn change-info
   "Decode an encoded change into copied metadata. :time is epoch seconds;
   :actor, :hash and :deps are hexadecimal. :author is the assignment carried
-  by this change. Later changes by the same actor can omit it. Does not retain
-  native state."
+  by this change. Later changes by the same actor can omit it. Use
+  author-for-actor with :actor to resolve attribution from document history."
   [data]
   (with-open [arena (Arena/ofConfined)]
     (ffi/result (ffi/change-result arena data)
