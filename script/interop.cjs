@@ -17,7 +17,21 @@ if (process.argv[2] === 'document') {
     d.fromJS = 'collaborative';
   });
   fs.writeFileSync('target/interop/javascript.automerge', A.save(doc));
-  console.log('Automerge 3.5.0 read and edited the Clojure document.');
+  console.log('Automerge 3.6.0 read and edited the Clojure document.');
+} else if (process.argv[2] === 'view-point') {
+  const [head, author, limit] = process.argv.slice(3);
+  const doc = A.load(fs.readFileSync('target/interop/view-clojure.automerge'), {author: '02'});
+  const visible = A.getViewPoint(doc);
+  const masked = {heads: [head], writeFrontier: {[author]: [limit]}};
+  assert.deepEqual(visible, {heads: [head], writeFrontier: {}});
+  assert.equal(A.view(doc, masked).rate, 12);
+  assert.equal(A.view(doc, visible).rate, 14);
+  const review = A.maskAuthor(doc, author, [limit]);
+  assert.deepEqual(A.getViewPoint(review), masked);
+  assert.equal(review.rate, 12);
+  assert.ok(A.diff(review, masked, visible).length > 0);
+  const edited = A.change(review, d => { d.reviewed = true; });
+  fs.writeFileSync('target/interop/view-javascript.automerge', A.save(edited));
 } else if (process.argv[2] === 'reconciliation') {
   // Characterize the unmodified JS pin separately from the JVM assertions.
   const none = {defaultExpand: 'none'};
@@ -31,9 +45,10 @@ if (process.argv[2] === 'document') {
       type: 'paragraph', parents: ['blockquote', 'unordered-list-item'], attrs: {level: 2}
     });
   });
-  // Stock 3.5.0 counts operations in marksAt, but uses UTF-16 for marks.
+  // Both reads use UTF-16 after the astral character.
   assert.deepEqual(A.marks(input, ['unicode']), [{name: 'strong', value: true, start: 1, end: 4}]);
-  assert.deepEqual(A.marksAt(input, ['unicode'], 3), {});
+  assert.deepEqual(A.marksAt(input, ['unicode'], 3), {strong: true});
+  assert.deepEqual(A.marksAt(input, ['unicode'], 4), {});
   const typeInside = doc => {
     const edited = A.change(A.clone(doc), d => A.splice(d, body, 2, 0, 'X'));
     return A.spans(edited, body).find(s => s.value.includes('X')).marks;
@@ -49,7 +64,7 @@ if (process.argv[2] === 'document') {
   const block = A.spans(input, outline)[0];
   block.value.parents.pop();
   const shortened = A.change(A.clone(input), d => A.updateSpans(d, outline, [block]));
-  assert.deepEqual(A.spans(shortened, outline)[0].value.parents, ['unordered-list-item']);
+  assert.deepEqual(A.spans(shortened, outline)[0].value.parents, ['blockquote']);
   const marked = A.change(A.from({body: ''}), d => {
     A.updateSpans(d, body, [{type: 'text', value: 'abc', marks: {bold: true}}]);
     A.splice(d, body, 3, 0, 'R');
@@ -102,7 +117,7 @@ if (process.argv[2] === 'document') {
     ['L', {strong: true}], ['link', {strong: true, link: 'url'}], ['R', {strong: true}]
   ]);
   fs.writeFileSync('target/interop/rich-javascript.automerge', A.save(doc));
-  console.log('Automerge 3.5.0 round-tripped blocks, marks and endpoint cursors.');
+  console.log('Automerge 3.6.0 round-tripped blocks, marks and endpoint cursors.');
 } else if (process.argv[2] === 'rich-check') {
   const doc = A.load(fs.readFileSync('target/interop/rich-final.automerge'));
   assert.equal(A.spans(doc, ['body'])[0].value.attrs.level, 3);

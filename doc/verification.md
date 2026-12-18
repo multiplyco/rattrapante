@@ -223,8 +223,8 @@ No new benchmarks, other-platform verification, tagging or publication were run.
 ## 0.2.0 typed values and reconciliation — 2026-12-14
 
 The upstream archive pin is unchanged from 0.1.1.
-The native build applies the [mark index backport](../native/mark-index.patch)
-and [three local corrections](../native/reconciliation.patch) to that archive.
+The 0.2.0 build applied the [mark index backport](https://github.com/multiplyco/rattrapante/blob/v0.2.0/native/mark-index.patch)
+and [three local corrections](https://github.com/multiplyco/rattrapante/blob/v0.2.0/native/reconciliation.patch) to that archive.
 The four files under `rust/automerge` changed by the backport match
 [upstream commit `ddbff5354`](https://github.com/automerge/automerge/commit/ddbff535407e4d28cd2a82eaf6c6add08caa3bdd)
 byte for byte.
@@ -311,3 +311,31 @@ version to preserve concurrent edits. An initialized marker may hold rich
 text in an attribute. Subsequent edits to that text require its own reference.
 The corrections apply only to the local native build. No JS package,
 external checkout or release was changed.
+
+## Automerge 3.6.0 snapshot — 2026-12-18
+
+The `js/automerge-3.6.0` tag resolves to
+`bc2d09ef52672fc7b1453d249c2995e9345ea381` (Rust 0.13.0, C API 0.2.2).
+The original block-parents reproduction failed on stock JS 3.5.0 and passed
+on 3.6.0. The tagged Rust regression from #1810 passed with UTF-16 indexing.
+Stock JS 3.6.0 still lost formatting on a later insertion after replaying
+overlapping marks and left part of a combining sequence, flag, joined emoji
+or CRLF on deletion. The native patch retains these two corrections.
+
+The source suite on macOS ARM64 (Corretto 27) and the snapshot JAR on
+macOS ARM64 (Corretto 25.0.2), Linux ARM64 and Linux x86-64 (Temurin 25)
+each passed 73 tests and 907 assertions. Packaged runs used test sources,
+the JAR and dependency JARs only. Both Linux libraries require glibc 2.34.
+Under x86-64 emulation the GC subprocess initially exceeded its 30-second
+timeout during concurrent Rust compilation. The same seed passed with
+`-XX:TieredStopAtLevel=1 -XX:ActiveProcessorCount=2` and the original timeout.
+
+`bb interop` passed against official JS 3.6.0. A JVM-created view point
+selected 12 instead of 14 at the same heads in JS. The JVM reopened the
+JS-edited document, recovered both views and hid the JS author's edit.
+Separate JVM tests cover delayed mask boundaries, local masks across sync,
+concurrent view capture, changes rejected during a transaction, and reusing
+a detached point after the source document is collected.
+
+`bb bindings` generated 193 exact downcalls. `bb build`, `bb format:check`,
+`bb lint`, `bb lint:reflection` and `bb version:check` passed.

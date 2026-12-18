@@ -1,5 +1,5 @@
 (ns ^:no-doc co.multiply.rattrapante.input
-  "Encode detached values for native/input.rs. Only used for composite writes."
+  "Encode detached values and view points for native/input.rs."
   (:require [co.multiply.rattrapante.ffi :as ffi]
     [co.multiply.rattrapante.value :as v])
   (:import [java.io ByteArrayOutputStream DataOutputStream]))
@@ -19,6 +19,48 @@
   [^DataOutputStream out ^bytes data]
   (DataOutputStream/.writeInt out (alength data))
   (DataOutputStream/.write out data 0 (alength data)))
+
+
+(defn- write-heads
+  [^DataOutputStream out heads]
+  (when-not (or (sequential? heads) (set? heads))
+    (v/invalid "Expected a collection of history heads" {:heads heads}))
+  (DataOutputStream/.writeInt out (count heads))
+  (doseq [hash heads]
+    (when-not (string? hash) (v/invalid "Expected a hexadecimal change hash" {:hash hash}))
+    (DataOutputStream/.write out ^bytes (ffi/hash-bytes hash))))
+
+
+(defn- write-frontier
+  [^DataOutputStream out frontier]
+  (when-not (map? frontier)
+    (v/invalid "Expected a map of hexadecimal author IDs to heads" {:write-frontier frontier}))
+  (DataOutputStream/.writeInt out (count frontier))
+  (doseq [[author heads] frontier]
+    (when-not (string? author) (v/invalid "Expected a hexadecimal author ID" {:author author}))
+    (write-bytes out (ffi/unhex author))
+    (write-heads out heads)))
+
+
+(defn frontier
+  [frontier]
+  (let [buf (ByteArrayOutputStream/new)]
+    (write-frontier (DataOutputStream/new buf) frontier)
+    (ByteArrayOutputStream/.toByteArray buf)))
+
+
+(defn view-point
+  "An omitted frontier follows the document. An explicit {} fixes an unmasked view."
+  [at]
+  (let [point (if (map? at) at {:heads at})
+        buf (ByteArrayOutputStream/new)
+        out (DataOutputStream/new buf)]
+    (when-not (and (contains? point :heads) (every? #{:heads :write-frontier} (keys point)))
+      (v/invalid "Expected heads or a view point" {:at at}))
+    (write-heads out (:heads point))
+    (when (contains? point :write-frontier)
+      (write-frontier out (:write-frontier point)))
+    (ByteArrayOutputStream/.toByteArray buf)))
 
 
 (defn- write-string

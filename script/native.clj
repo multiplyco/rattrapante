@@ -44,7 +44,7 @@
   "Download, verify and unpack the pinned Automerge source, with Rattrapante's bridge."
   []
   (let [{:keys [archive-url archive-sha256 patches]} native
-        archive "target/automerge.tar.gz"
+        archive (str "target/automerge-" archive-sha256 ".tar.gz")
         recipe  (str/join "-" (cons archive-sha256 (map (comp sha256 :path) patches)))
         marker  (str source-dir "/.rattrapante-source")]
     (fs/create-dirs "target/native")

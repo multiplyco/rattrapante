@@ -23,9 +23,9 @@
                     (shell "clojure -T:build deploy"))}
   bindings {:doc "Regenerate exact FFM bindings from downloaded source" :depends [native]
             :task (shell "bb script/generate_bindings.clj")}
-  interop {:doc "Verify file and sync interoperability with official Automerge JS 3.5.0"
+  interop {:doc "Verify file, view point and sync interoperability with official Automerge JS 3.6.0"
            :depends [native java]
-           :task (do (shell "npm install --prefix target/interop --ignore-scripts --no-audit --no-fund --save-exact @automerge/automerge@3.5.0")
+           :task (do (shell "npm install --prefix target/interop --ignore-scripts --no-audit --no-fund --save-exact @automerge/automerge@3.6.0")
                      (shell "clojure -J--enable-native-access=ALL-UNNAMED -M script/interop.clj"))}
   lint {:task (shell "clj-kondo --lint src test script build.clj")}
   lint:reflection {:doc "Compile all library namespaces and emit reflection warnings"

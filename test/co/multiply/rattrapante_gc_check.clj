@@ -74,6 +74,26 @@
     (Reference/reachabilityFence value)))
 
 
+(defn- detached-point
+  []
+  (let [author (byte-array [1])
+        doc (r/create (r/map-value {"rate" 12}) {:author author})]
+    (r/mask-author! doc author [])
+    [(r/view-point doc) (r/save doc) (WeakReference/new doc)]))
+
+
+(defn- retain-point
+  []
+  (let [[point saved weak] (detached-point)]
+    (await-empty)
+    (assert (nil? (WeakReference/.get weak)))
+    (let [loaded (r/load saved)
+          review (r/fork loaded point)]
+      (assert (= 12 (r/get loaded "rate")))
+      (assert (nil? (r/get review "rate")))
+      (assert (seq (r/diff loaded point))))))
+
+
 (defn churn
   []
   ;; Request a collection alongside every 50 reads. A timer can force
@@ -124,6 +144,8 @@
   (retain-saved)
   (await-empty)
   (retain-values)
+  (await-empty)
+  (retain-point)
   (await-empty)
   (churn)
   (await-empty)

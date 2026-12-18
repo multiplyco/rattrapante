@@ -11,7 +11,11 @@ description: >-
 
 **Repository** [multiplyco/rattrapante](https://github.com/multiplyco/rattrapante)
 
-This skill targets `co.multiply/rattrapante {:mvn/version "0.2.0"}`.
+This skill targets the development checkout of
+`co.multiply/rattrapante {:mvn/version "0.3.0-SNAPSHOT"}`.
+For a Git dependency, pin the commit and run `clojure -X:deps prep` to build
+the host native library and Java bindings. See the README for prerequisites.
+Version 0.2.0 uses `set-author!` and only supports historical reads by heads.
 Version 0.1.1 uses earlier read and write signatures.
 Requires JDK 25+, Clojure 1.12+ and
 `--enable-native-access=ALL-UNNAMED`. Native targets are macOS ARM64 and Linux
@@ -93,7 +97,7 @@ version before relying on an API from this skill.
   each block's `:object-id` and detached `:value` under the same lock.
   `resolve-object` can still find removed markers. Check the index for membership.
 - For an agent, work on a private session replica or fork at the observed
-  heads. Run inference outside the transaction. Validate edits against the
+  view point. Run inference outside the transaction. Validate edits against the
   version read, then merge or deliver the encoded changes.
 - Keep marker IDs stable with targeted edits. Edit the map from `block-at`
   in place. Insert a fresh marker with `(r/split-block! tx body index
@@ -116,18 +120,32 @@ version before relying on an API from this skill.
 
 ## Forks, history and conflicts
 
-- `fork`, `load` and `create` use fresh actor IDs. `(r/fork doc heads)` selects a
-  historical version; `[]` selects empty history. For a model editing an earlier
-  view, retain its heads, fork there, resolve IDs in the fork and submit that
-  fork's changes when ready.
+- `fork`, `load` and `create` use fresh actor IDs. Choose a fixed local author
+  with `(r/create {:author id})`, `(r/create tree {:author id})` or
+  `(r/load saved {:author id})`. IDs are opaque byte arrays. `(r/author doc)`
+  returns a copy or nil. A full fork inherits the local author. Switch with
+  `(r/fork doc {:author other-id})`, or use `{:author nil}` to clear it.
+- Store `(r/view-point doc)` with a citation. This captures an EDN map of
+  `:heads` and `:write-frontier` (hex author ID → inclusive boundary heads).
+  Two views at identical heads can show different values. Compare complete
+  points with `=`. Preserve an explicit empty frontier when translating to
+  JavaScript's `writeFrontier`. Bare heads or a point missing its frontier
+  follow current masks. `(r/view-at doc at)` resolves them to a complete point.
+- Read historical content through `(r/fork doc point)`. It makes an independent
+  writable replica. For model edits use `(r/fork doc point {:author id})`,
+  resolve IDs there and submit the fork's changes. Historical forks default
+  to anonymous. `[]` selects empty history.
+- `(r/mask-author! doc id heads)` hides that author's later changes locally.
+  `[]` hides all. Unknown boundaries can resolve when changes arrive. Use
+  `author-masked?` to check and `reveal-author!` to restore. Masks provide no
+  access control. Saves and sync include hidden changes. To restore masks
+  on load, pass `{:write-frontier (:write-frontier point)}`.
 - `merge!` imports another replica. `get` returns the deterministic winning value;
   `get-all` returns all contenders with operation IDs; `conflicts` returns them
   only when there is more than one. A new write resolves observed conflicts.
-- `diff` returns visible-state patches between heads; it does not replicate
-  history or advance a cursor. Use encoded changes or the peer protocol to sync.
-- `set-author!` sets opaque author bytes for subsequent local changes, independently
-  of actor IDs; Automerge handles actor rotation. Do not use actor identity as
-  application-level human/model attribution.
+- `diff` returns visible-state patches between heads or view points. It does
+  not advance a cursor. Use heads for replication checkpoints and encoded
+  changes or the peer protocol to sync.
 
 ## Persistence
 

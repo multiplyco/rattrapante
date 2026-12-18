@@ -6,10 +6,13 @@ A live document is a mutable replica. Its map, list and text references have
 identity and an owning document. Use `hydrate` for detached Automerge values
 and `co.multiply.rattrapante.interop` for explicit Clojure conversions.
 
-**0.2.0 changes the public API.** See [Migration from 0.1.1](#migration-from-011).
+**Development snapshot.** This checkout upgrades to Automerge 3.6.0.
+See [Authors and view points](#authors-and-view-points) for the replacement
+for `set-author!` and [Migration from 0.1.1](#migration-from-011) for older code.
 
 ```clojure
-co.multiply/rattrapante {:mvn/version "0.2.0"}
+;; Local snapshot coordinate for bb install
+co.multiply/rattrapante {:mvn/version "0.3.0-SNAPSHOT"}
 ```
 
 ## Build and use locally
@@ -37,13 +40,18 @@ For a consuming project, use `{:local/root "/path/to/rattrapante"}` after
 `bb native` and `bb java`, or point `:local/root` directly at the JAR
 produced by `bb build`.
 
-The native source is **Automerge JS 3.5.0 / Rust core 0.12.0**, commit
-`4d2a8f6bfecfb7f1e4fca126e6d2122ac526f903`. See [native.edn](native.edn).
+For a Git dependency, pin the checkout with `:git/url` and `:git/sha`, then
+run `clojure -X:deps prep` in the consuming project. This builds the host
+library and Java support using the same prerequisites as a source checkout.
+It requires no Docker image.
+
+The native source is **Automerge JS 3.6.0 / Rust core 0.13.0**, commit
+`bc2d09ef52672fc7b1453d249c2995e9345ea381`. See [native.edn](native.edn).
 `bb native` verifies the source archive checksum, uses our pinned Cargo lockfile,
 builds the official C API as a shared library and checks its ABI layouts.
-The build backports [Automerge #1571](native/mark-index.patch) for indexed
-`marks-at` lookups with UTF-16 offsets. It also applies
-[three local reconciliation fixes](native/reconciliation.patch) and adds
+Upstream now includes indexed UTF-16 mark lookup and the list shortening fix.
+The build applies [two local reconciliation fixes](native/reconciliation.patch)
+for overlapping marks and multi-scalar grapheme deletion and adds
 our Rust bridge to the C API. Regenerate the exact Java bindings with
 `bb bindings` after changing its exports. Rebuild any native path override
 before using this checkout.
@@ -233,7 +241,8 @@ its marker even if the two paragraphs have identical attributes.
     (r/merge! doc agent)))
 ```
 
-For delayed work use `(r/fork doc observed-heads)`. Keep the fork private while
+For delayed work use `(r/fork doc observed-point)` with a captured
+`(r/view-point doc)`. Keep the fork private while
 planning and applying the edits. If others can write to the target, recheck
 positions and IDs inside the change. Send the actual changes to peers.
 
@@ -340,13 +349,55 @@ re-execute editing callbacks or create replacement history.
 author, sequence, dependencies, message and time; `change-by-hash` retrieves encoded
 history or returns nil for an unknown hash.
 
-`set-author!` sets opaque author bytes for subsequent local changes; `author`
-returns a copy or nil. This supports human and model attribution independently
-of actor IDs. Automerge rotates actors as necessary when authors change.
+### Authors and view points
 
-`diff` returns copied native patches between explicit sets of heads. Its
-two-argument form compares to the current heads under the document lock:
-`(r/diff doc previous-heads)`. Patches have `:object-id`, a `:path` of
+The local author is fixed for the lifetime of a replica. Replace `set-author!`
+with `(r/create {:author id})`, `(r/create initial-value {:author id})` or
+`(r/load saved {:author id})`. An ID is an opaque byte array. `(r/author doc)`
+returns a copy or nil. A full `(r/fork doc)` inherits the author.
+Use `(r/fork doc {:author other-id})` to change identity or `{:author nil}`
+to write anonymously. Historical forks start anonymous unless you supply
+`(r/fork doc point {:author id})`. Each fork gets a fresh actor.
+
+History heads identify changes. A **view point** also captures which changes
+were visible. Store the complete map with a citation and use it to fork a
+private replica when reading the citation later.
+
+```clojure
+(let [id (byte-array [42])
+      report (r/create (r/map-value {"rate" "12%"}) {:author id})
+      boundary (r/heads report)]
+  (r/with-change [tx report] (r/put! tx "rate" "14%"))
+  (let [full (r/view-point report)]
+    (r/mask-author! report id boundary)
+    (let [review (r/view-point report)]
+      (assert (= (:heads full) (:heads review)))
+      (assert (= {"2a" boundary} (:write-frontier review)))
+      (assert (= "14%" (r/get (r/fork report full) "rate")))
+      (r/reveal-author! report id)
+      (assert (= "12%" (r/get (r/fork report review) "rate")))
+      (assert (= ["14%"] (mapv :value (r/diff report review full)))))))
+```
+
+`view-point` captures the heads and write frontier under one lock. The
+frontier maps lowercase hexadecimal author IDs to inclusive boundary heads.
+Use `=` on captured maps. For JS interop, translate `:write-frontier` to
+`writeFrontier` and preserve empty maps. `(r/view-at doc at)` resolves heads
+or a map with `:heads` into a complete view point. Omitting `:write-frontier`
+uses the document's current masks. An explicit `{}` keeps the view unmasked.
+
+`mask-author!` hides changes by that author after the boundary. Pass `[]`
+to hide all their changes. Check with `author-masked?` and undo with
+`reveal-author!`. A missing boundary can arrive later. Until then only known
+boundary heads grant visibility. A historical fork contains just the history
+reachable from its heads, so a later boundary may be missing there too.
+Masks are local display state. Hidden changes still save and sync. To restore
+masks on load, pass `{:write-frontier (:write-frontier point)}`. Keep using
+bare heads for replication checkpoints.
+
+`diff` accepts heads or view points on either side. Its two-argument form
+`(r/diff doc previous-point)` compares to the current view under the document
+lock. Patches have `:object-id`, a `:path` of
 `[parent-object-id property]` pairs, and an `:action`. Actions include `:put-map`,
 `:put-seq`, `:insert`, `:splice-text`, `:increment`, `:conflict`, `:delete-map`,
 `:delete-seq` and `:mark`. Object values carry `:object-id` and `:object-type`;
@@ -479,8 +530,8 @@ Clojure and Java sources share the `src/` tree. The Java FFM support lives in
 conflicts, rich text, marks, cursors, history, strict delta ingestion, checkpoint
 capture, authorship, persistence and peer synchronization.
 Its GC check runs in a fresh JVM and exercises native reads while GC runs.
-`bb interop` additionally downloads the official JS 3.5.0 package and tests
-bidirectional file, rich-text, reconciliation and sync interoperability. `bb format:check` checks formatting.
+`bb interop` additionally downloads the official JS 3.6.0 package and tests
+file, view point, rich-text, reconciliation and sync interoperability. `bb format:check` checks formatting.
 `bb lint` runs clj-kondo; a `with-change` analysis hook is included in the JAR for
 consumers' editor tooling.
 `bb lint:reflection` compiles Java support and loads all library namespaces in a

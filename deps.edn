@@ -1,6 +1,6 @@
 {:paths         ["src" "resources" "target/classes" ]
  :deps          {org.clojure/clojure {:mvn/version "1.12.6"}}
- :deps/prep-lib {:alias :build :fn compile-java :ensure "target/classes/co/multiply/rattrapante/internal/Bindings.class"}
+ :deps/prep-lib {:alias :build :fn prep :ensure "target/classes/co/multiply/rattrapante/internal/Bindings.class"}
  :aliases
  {:dev   {:extra-paths ["dev"]
           :extra-deps  {nrepl/nrepl {:mvn/version "1.7.0"}}

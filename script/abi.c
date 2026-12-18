@@ -2,6 +2,10 @@
  * header emitted by the exact source build. */
 #define USIZE_USIZE_USIZE_ (sizeof(size_t) * 3)
 #include <automerge.h>
+/* cbindgen can skip writing a header if Cargo metadata is unavailable.
+ * Reject the old AMitems-based diff ABI even in a populated build directory. */
+_Static_assert(_Generic(&AMrDiff, AMresult *(*)(AMdoc *, AMbyteSpan, AMbyteSpan): 1, default: 0),
+               "Expected view point diff ABI");
 _Static_assert(sizeof(void*) == 8, "64-bit pointers required");
 _Static_assert(sizeof(size_t) == 8, "64-bit size_t required");
 _Static_assert(sizeof(bool) == 1, "C bool must match JAVA_BOOLEAN");

@@ -116,5 +116,24 @@
     (assert (zero? exit) err)))
 
 
-(println "Clojure ↔ Automerge 3.5.0 document, rich-text, reconciliation and sync interoperability passed.")
+(let [author (byte-array [10 -1])
+      doc (r/create (r/map-value {"rate" 12}) {:author author})
+      first-heads (r/heads doc)]
+  (r/with-change [tx doc] (r/put! tx "rate" 14))
+  (r/mask-author! doc author first-heads)
+  (with-open [out (io/output-stream "target/interop/view-clojure.automerge")]
+    (OutputStream/.write out ^bytes (r/bytes doc)))
+  (let [{:keys [heads write-frontier] :as point} (r/view-point doc)
+        [[id [limit]]] (seq write-frontier)
+        {:keys [exit err]} (shell/sh "node" "script/interop.cjs" "view-point" (first heads) id limit)]
+    (assert (zero? exit) err)
+    (let [loaded (r/load (Files/readAllBytes (File/.toPath (io/file "target/interop/view-javascript.automerge"))))]
+      (assert (= 14 (r/get loaded "rate")))
+      (assert (= 12 (r/get (r/fork loaded point) "rate")))
+      (assert (true? (r/get loaded "reviewed")))
+      (r/mask-author! loaded (byte-array [2]) [])
+      (assert (nil? (r/get loaded "reviewed"))))))
+
+
+(println "Clojure ↔ Automerge 3.6.0 document, view point, rich-text, reconciliation and sync interoperability passed.")
 (shutdown-agents)

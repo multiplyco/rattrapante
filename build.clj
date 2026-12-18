@@ -4,7 +4,7 @@
 
 
 (def lib 'co.multiply/rattrapante)
-(def version "0.2.0")
+(def version "0.3.0-SNAPSHOT")
 (def class-dir "target/classes")
 (def jar-file (format "target/%s-%s.jar" (name lib) version))
 (def basis (delay (b/create-basis {:project "deps.edn"})))
@@ -24,6 +24,15 @@
             :javac-opts ["--release" "25" "-Xlint:all"]}))
 
 
+(defn prep
+  "Prepare a Git dependency for the current host, including its native resource."
+  [_]
+  (let [result (b/process {:command-args ["bb" "native"]})]
+    (when-not (zero? (:exit result))
+      (throw (ex-info "Host native build failed" result))))
+  (compile-java nil))
+
+
 (def native-libraries
   "The native libraries a release JAR must carry, one per supported platform."
   ["darwin-aarch64/libautomerge_core.dylib"
@@ -37,7 +46,7 @@
   (let [result (b/process {:command-args ["bb" "script/native.clj" "all"]})]
     (when-not (zero? (:exit result))
       (throw (ex-info "Native build failed" result))))
-  (let [missing (remove #(.exists (java.io.File. (str "resources/co/multiply/rattrapante/native/" %)))
+  (let [missing (remove #(java.io.File/.exists (java.io.File/new (str "resources/co/multiply/rattrapante/native/" %)))
                   native-libraries)]
     (when (seq missing)
       (throw (ex-info "A release JAR needs every platform's native library; build it on an Apple silicon Mac with Docker"

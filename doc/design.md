@@ -26,7 +26,7 @@ by `marks` describes an observation, so it is a plain map with UTF-16
 ## Native boundary
 
 Use upstream's C API over the Rust core. The selected published release is JS
-3.5.0, whose source contains Rust 0.12.0 and C API 0.2.2. `native.edn` pins the
+3.6.0, whose source contains Rust 0.13.0 and C API 0.2.2. `native.edn` pins the
 archive hash, exact commit, toolchain and text-indexing feature. The first source
 build required dependency resolution; the resulting lockfile lives
 in `native/Cargo.lock` and subsequent builds use `--locked`.
@@ -48,23 +48,21 @@ patch digest in order. The JAR carries the manifest in `META-INF`. The generator
 discovers the extension exports alongside upstream's. They share the
 `AMresult` ownership model. No Rust layout crosses the boundary.
 
-The [mark lookup backport](../native/mark-index.patch) takes the
-`rust/automerge` implementation, API documentation and tests from
-[Automerge #1571](https://github.com/automerge/automerge/commit/ddbff535407e4d28cd2a82eaf6c6add08caa3bdd).
+Upstream includes the indexed mark lookup from
+[Automerge #1571](https://github.com/automerge/automerge/pull/1571).
 For current text, `get_marks` uses the text and mark indexes. For a historical
 query, it walks the operations using their encoded widths. Both paths respect
-UTF-16 positions after a surrogate pair. Remove this patch when the pin
-includes the fix.
+UTF-16 positions after a surrogate pair. Upstream also preserves the updated
+prefix of shortened lists in both `update_object` and `update_spans`
+([Automerge #1810](https://github.com/automerge/automerge/pull/1810)).
 
-The [local reconciliation patch](../native/reconciliation.patch) makes three
+The [local reconciliation patch](../native/reconciliation.patch) makes two
 independent corrections. Retest each against pristine upstream at the next pin.
 
 - Coalesce adjacent runs by mark name and value using Automerge's existing
   `MarkAccumulator`. Without that step, replaying overlapping formatting can
   split a continuous mark and change the next insertion. This is the narrow
   correctness change also addressed by [Automerge #1664](https://github.com/automerge/automerge/pull/1664).
-- Delete only the surplus suffix of a shortened list. This applies both to
-  `update_object` and to block attributes in `update_spans`.
 - Remove the full encoded width of a deleted or replaced grapheme. A single
   grapheme can contain multiple scalar operations, as in CRLF and joined emoji.
 
@@ -204,7 +202,22 @@ agent planning from changes that arrive during inference.
 
 ### History and delivery
 
-Head sets and encoded change batches use balanced `AMresultCat` concatenations, with O(n log n) item
+The local author is chosen at creation, load or fork. A view point is detached
+data. Its heads identify causal history and its write frontier maps hex author
+IDs to inclusive visibility bounds. Both are captured inside one document lock.
+The map uses hex keys for value equality, EDN round trips and JS interoperability.
+In the private input encoding, a counted array of 32-byte hashes is followed by
+an optional frontier. Absence follows the document, while a zero entry count
+specifies unmasked visibility. Upstream normalizes head sets. Unknown history
+heads fail, but a mask boundary can be pending until the change arrives.
+
+Historical forks use Automerge's `fork_at` and contain only the selected
+history. Changing the author of such a fork requires a second, full fork.
+Use a full fork to carry the current author forward. Visibility affects
+reads and diffs. The save format, peer sync and replication checkpoints
+continue to cover the complete history, including masked writes.
+
+The C API's head sets and encoded change batches use balanced `AMresultCat` concatenations, with O(n log n) item
 copying across temporary results. Strict batch application decodes everything
 and verifies each header checksum against its decoded hash before mutating,
 then calls Rust's in-place `apply_changes` through `AMrApplyChanges`. The bridge allocates

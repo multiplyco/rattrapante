@@ -5,10 +5,10 @@ migration guide](../README.md#migration-from-011), [design decisions](design.md)
 and [verification results](verification.md). The upstream pin is unchanged.
 Publication is separate.
 
-The [upstream #1571 backport](../native/mark-index.patch) supplies indexed
-mark lookup. The [local patch](../native/reconciliation.patch) corrects
+The [0.2.0 backport](https://github.com/multiplyco/rattrapante/blob/v0.2.0/native/mark-index.patch) supplied indexed
+mark lookup. The [0.2.0 patch](https://github.com/multiplyco/rattrapante/blob/v0.2.0/native/reconciliation.patch) corrected
 overlapping marks, list truncation and partial grapheme deletion.
-Recheck these independently when upgrading Automerge.
+Automerge 3.6.0 includes the mark lookup and list fixes.
 
 ## Goal
 
@@ -141,7 +141,7 @@ against the latest human edits.
 
 Start in [the JS harness](../script/interop.cjs) and its
 [JVM driver](../script/interop.clj). Record the following observations against
-[the current pin](../native.edn), JS 3.5.0 and Rust 0.12.0. Keep upstream
+[the 0.2.0 pin](https://github.com/multiplyco/rattrapante/blob/v0.2.0/native.edn), JS 3.5.0 and Rust 0.12.0. Keep upstream
 reproductions separate from the assertions for Rattrapante's public behavior.
 
 - [x] **Overlapping marks.** Mark `abcdef` bold over `[0,6)` and italic over

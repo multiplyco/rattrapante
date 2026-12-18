@@ -1,5 +1,6 @@
 (ns co.multiply.rattrapante-features-test
-  (:require [clojure.test :refer [deftest is]]
+  (:require [clojure.edn :as edn]
+    [clojure.test :refer [deftest is]]
     [co.multiply.rattrapante :as r]
     [co.multiply.rattrapante.interop :as i])
   (:import [java.time Instant]
@@ -364,23 +365,121 @@
 
 
 (deftest author-attribution-is-distinct-from-actor-identity
-  (let [doc (r/create)
-        value (byte-array [1 2 3])]
-    (is (nil? (r/author doc)))
-    (r/set-author! doc value)
+  (let [value (byte-array [1 2 3])
+        doc (r/create (r/map-value {"by" "model"}) {:author value})
+        saved (r/save doc)
+        hash (first (r/heads doc))
+        peer (r/fork doc)
+        other {:author (byte-array [4])}]
     (aset-byte value 0 (byte 9))
-    (is (= [1 2 3] (vec (r/author doc))))
-    (let [actor (r/actor-id doc)]
-      (r/set-author! doc (byte-array [1 2 3]))
-      (is (= actor (r/actor-id doc)))
-      (r/with-change [tx doc]
-        (is (thrown? Exception (r/set-author! doc nil)))
-        (r/put! tx "by" "model"))
-      (let [batch (r/capture-delta doc [])
-            hash (first (:heads batch))
-            restored (r/load (r/save doc))]
-        (is (= [1 2 3] (vec (:author (r/change-info (r/change-by-hash restored hash)))))))
-      (r/set-author! doc (byte-array [4]))
-      (is (not= actor (r/actor-id doc)))
-      (r/set-author! doc nil)
-      (is (nil? (r/author doc))))))
+    (aset-byte (r/author doc) 1 (byte 9))
+    (is (= [1 2 3] (vec (r/author doc)) (vec (r/author peer))))
+    (is (not= (r/actor-id doc) (r/actor-id peer)))
+    (is (nil? (r/author (r/fork doc {:author nil}))))
+    (is (nil? (r/author (r/fork doc [hash]))))
+    (is (nil? (r/author (r/load saved))))
+    (doseq [copy [(r/load saved other) (r/fork doc other) (r/fork doc (r/view-point doc) other)]]
+      (is (= [4] (vec (r/author copy))))
+      (is (= [1 2 3] (vec (:author (r/change-info (r/change-by-hash copy hash))))))
+      (r/with-change [tx copy] (r/put! tx "by" "human"))
+      (is (= [4] (vec (:author (r/change-info (first (r/changes-since copy [hash]))))))))
+    (is (= [hash] (r/heads doc)))
+    (is (= [1 2 3] (vec (r/author doc))))))
+
+
+(deftest citations-pin-visibility-at-identical-heads
+  (let [author (byte-array [10 -1])
+        doc (r/create {:author author})
+        _ (r/with-change [tx doc] (r/put! tx "rate" "12%"))
+        base (r/heads doc)
+        _ (r/with-change [tx doc] (r/put! tx "rate" "14%"))
+        visible (r/view-point doc)
+        heads (:heads visible)]
+    (is (= {:heads heads :write-frontier {}} visible))
+    (is (identical? doc (r/mask-author! doc author base)))
+    (let [masked (edn/read-string (pr-str (r/view-point doc)))
+          saved (r/save doc)
+          loaded (r/load saved {:write-frontier (:write-frontier masked)})
+          review (r/fork doc masked)]
+      (is (= {:heads heads :write-frontier {"0aff" base}} masked))
+      (is (= masked (r/view-at doc heads) (r/view-at doc {:heads heads}) (r/view-point loaded)))
+      (is (= visible (r/view-at doc visible)))
+      (is (r/author-masked? doc author))
+      (is (= "12%" (r/get doc "rate") (r/get (r/fork doc heads) "rate")))
+      (is (= "14%" (r/get (r/fork doc visible) "rate")))
+      (is (= [] (r/diff doc heads masked)))
+      (is (= ["12%"] (mapv :value (r/diff doc visible))))
+      (is (= ["14%"] (mapv :value (r/diff doc masked visible))))
+      (is (identical? doc (r/reveal-author! doc author)))
+      (is (not (r/author-masked? doc author)))
+      (is (= visible (r/view-point doc) (r/view-point (r/load saved))))
+      (r/with-change [tx doc] (r/put! tx "rate" "16%"))
+      (is (= "12%" (r/get review "rate") (r/get (r/fork doc masked) "rate")))
+      (is (= "14%" (r/get (r/fork doc visible) "rate")))
+      (is (= ["12%"] (mapv :value (r/diff doc visible masked))))
+      (is (= "16%" (r/get doc "rate"))))))
+
+
+(deftest masks-and-view-points-respect-change-boundaries
+  (let [author (byte-array [1])
+        doc (r/create (r/map-value {"text" (r/text-value "😀")}) {:author author})
+        visible (r/view-point doc)]
+    (is (thrown? Exception
+          (r/with-change [tx doc]
+            (r/put! tx "rollback" true)
+            (doseq [op [#(r/mask-author! doc author []) #(r/reveal-author! doc author)
+                        #(r/view-point doc) #(r/view-at doc visible) #(r/fork doc visible)
+                        #(r/diff doc visible)]]
+              (is (thrown? Exception (op))))
+            (throw (ex-info "rollback" {})))))
+    (is (= visible (r/view-point doc)))
+    (is (nil? (r/get doc "rollback")))
+    (r/mask-author! doc author [])
+    (is (nil? (r/get doc "text")))
+    (is (= "😀" (r/text (r/get (r/fork doc visible) "text"))))
+    (is (= {:heads [] :write-frontier {"01" []}} (r/view-point (r/fork doc []))))
+    (r/reveal-author! doc author)
+    (is (= "😀" (r/text (r/get doc "text"))))))
+
+
+(deftest reject-invalid-positions-and-options
+  (let [doc (r/create)
+        unknown [(apply str (repeat 64 "0"))]]
+    (doseq [at [nil {} {:heads nil} {:heads [] :writeFrontier {}} {:heads [] :write-frontier nil}
+                {:heads [] :write-frontier {"a" []}} {:heads [] :write-frontier {"aa" ["bad"]}}
+                {:heads [] :write-frontier {"ab" [] "AB" []}} ["bad"] unknown]]
+      (is (thrown? Exception (r/view-at doc at)))
+      (is (thrown? Exception (r/fork doc at)))
+      (is (thrown? Exception (r/diff doc [] at))))
+    (doseq [opts [{:author "abc"} {:author []} {:typo 1}]]
+      (is (thrown? Exception (r/create opts)))
+      (is (thrown? Exception (r/load (r/save doc) opts)))
+      (is (thrown? Exception (r/fork doc [] opts))))
+    (is (thrown? Exception (r/mask-author! doc nil [])))
+    (is (thrown? Exception (r/mask-author! doc (byte-array [1]) nil)))
+    (is (= {:heads [] :write-frontier {}} (r/view-point doc)))))
+
+
+(deftest view-points-are-canonical-and-independent-of-subsequent-masking
+  (let [a (byte-array [1])
+        b (byte-array [2])
+        doc (r/create (r/map-value {"a" 1}) {:author a})
+        peer (r/create (r/map-value {"b" 2}) {:author b})]
+    (r/merge! doc peer)
+    (let [heads (r/heads doc)
+          shuffled (reverse (concat heads heads))
+          visible (r/view-point doc)
+          masked {:heads heads :write-frontier {"01" heads "02" []}}]
+      (r/mask-author! doc a shuffled)
+      (r/mask-author! doc b [])
+      (is (= masked (r/view-point doc) (r/view-at doc shuffled)))
+      (is (= {"a" 1} (i/plain-data (r/hydrate (r/fork doc masked)))))
+      (is (= {"a" 1 "b" 2} (i/plain-data (r/hydrate (r/fork doc visible)))))
+      (let [writer (future
+                     (dotimes [_ 100]
+                       (r/reveal-author! doc b)
+                       (r/mask-author! doc b [])))
+            captured (repeatedly 100 #(r/view-point doc))]
+        (is (every? #{masked (assoc masked :write-frontier {"01" heads})} captured))
+        @writer
+        (is (= masked (r/view-point doc)))))))

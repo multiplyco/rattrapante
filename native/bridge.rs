@@ -93,17 +93,85 @@ pub unsafe extern "C" fn AMrAuthor(doc: *const AMdoc) -> *mut AMresult {
     optional_bytes(to_doc!(doc).get_author().map(|a| a.as_bytes()))
 }
 
+fn author_id(bytes: &AMbyteSpan) -> am::Author<'static> {
+    am::Author::from(Vec::<u8>::from(bytes))
+}
+
 #[no_mangle]
-pub unsafe extern "C" fn AMrSetAuthor(doc: *mut AMdoc, author: AMbyteSpan) -> *mut AMresult {
-    let author = if author.src.is_null() {
-        None
-    } else {
-        Some(am::Author::from(
-            std::slice::from_raw_parts(author.src, author.count).to_vec(),
-        ))
+pub unsafe extern "C" fn AMrCreate(author: AMbyteSpan) -> *mut AMresult {
+    let config = am::Config::default().author((!author.is_null()).then(|| author_id(&author)));
+    to_result(am::AutoCommit::from_config(config))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AMrLoad(
+    src: *const u8,
+    count: usize,
+    author: AMbyteSpan,
+    frontier: AMbyteSpan,
+) -> *mut AMresult {
+    let mut opts = am::LoadOptions::new();
+    if !author.is_null() {
+        opts = opts.author(author_id(&author));
+    }
+    if !frontier.is_null() {
+        match input::frontier(&frontier) {
+            Ok(f) => opts = opts.write_frontier(f),
+            Err(e) => return error(e),
+        }
+    }
+    to_result(am::AutoCommit::load_with_options(
+        std::slice::from_raw_parts(src, count),
+        opts,
+    ))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AMrFork(
+    doc: *mut AMdoc,
+    at: AMbyteSpan,
+    author: AMbyteSpan,
+) -> *mut AMresult {
+    let doc = to_doc_mut!(doc);
+    let author = (!author.is_null()).then(|| author_id(&author));
+    if at.is_null() {
+        return to_result(doc.fork_with_author(author));
+    }
+    let point = match input::view_point(&at) {
+        Ok(point) => point,
+        Err(e) => return error(e),
     };
-    to_doc_mut!(doc).set_author(author);
+    // Historical forks start anonymous. Only a full fork can select an author.
+    to_result(doc.fork_at(point).and_then(|mut fork| match author {
+        Some(a) => fork.fork_with_author(Some(a)),
+        None => Ok(fork),
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AMrMaskAuthor(
+    doc: *mut AMdoc,
+    author: AMbyteSpan,
+    boundary: *const AMitems,
+) -> *mut AMresult {
+    let heads = match heads(boundary) {
+        Ok(h) => h,
+        Err(e) => return error(e),
+    };
+    to_doc_mut!(doc).mask_author(author_id(&author), &heads);
     to_result(Ok::<(), am::AutomergeError>(()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AMrRevealAuthor(doc: *mut AMdoc, author: AMbyteSpan) -> *mut AMresult {
+    to_doc_mut!(doc).reveal_author(&author_id(&author));
+    to_result(Ok::<(), am::AutomergeError>(()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AMrIsAuthorMasked(doc: *const AMdoc, author: AMbyteSpan) -> bool {
+    let id = am::Author::from(<&[u8]>::from(&author));
+    doc.as_ref().is_some_and(|doc| doc.is_author_masked(&id))
 }
 
 #[no_mangle]
@@ -316,14 +384,46 @@ fn heads(items: *const AMitems) -> Result<Vec<am::ChangeHash>, String> {
     }
 }
 
-fn checked_heads(doc: &mut AMdoc, items: *const AMitems) -> Result<Vec<am::ChangeHash>, String> {
-    let h = heads(items)?;
-    for hash in &h {
-        if doc.get_change_by_hash(hash).is_none() {
+fn checked_point(doc: &mut AMdoc, at: &AMbyteSpan) -> Result<am::ViewPoint, String> {
+    if at.is_null() {
+        return Ok(doc.view_point());
+    }
+    let point = input::view_point(at)?;
+    // Only the history must be present. Mask boundaries may arrive later.
+    for hash in point.heads() {
+        if doc.get_change_meta_by_hash(hash).is_none() {
             return Err(format!("Unknown history head {hash}"));
         }
     }
-    Ok(h)
+    Ok(doc.view_at(point))
+}
+
+fn write_heads(out: &mut String, heads: &[am::ChangeHash]) {
+    out.push('[');
+    for hash in heads {
+        let _ = write!(out, "\"{hash}\" ");
+    }
+    out.push(']');
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn AMrViewPoint(doc: *mut AMdoc, at: AMbyteSpan) -> *mut AMresult {
+    let point = match checked_point(to_doc_mut!(doc), &at) {
+        Ok(p) => p,
+        Err(e) => return error(e),
+    };
+    let mut out = String::from("{:heads ");
+    write_heads(&mut out, point.heads());
+    out.push_str(" :write-frontier {");
+    if let Some(frontier) = point.write_frontier() {
+        for (author, heads) in frontier.get_write_frontier() {
+            let _ = write!(out, "\"{author}\" ");
+            write_heads(&mut out, heads);
+            out.push(' ');
+        }
+    }
+    out.push_str("}}");
+    edn(out)
 }
 
 /// Validate Unicode scalar boundaries without copying the complete text.
@@ -480,20 +580,20 @@ pub unsafe extern "C" fn AMrSpans(doc: *const AMdoc, obj: *const AMobjId) -> *mu
 #[no_mangle]
 pub unsafe extern "C" fn AMrDiff(
     doc: *mut AMdoc,
-    before: *const AMitems,
-    after: *const AMitems,
+    before: AMbyteSpan,
+    after: AMbyteSpan,
 ) -> *mut AMresult {
     let doc = to_doc_mut!(doc);
-    let before = match checked_heads(doc, before) {
+    let before = match checked_point(doc, &before) {
         Ok(v) => v,
         Err(e) => return error(e),
     };
-    let after = match checked_heads(doc, after) {
+    let after = match checked_point(doc, &after) {
         Ok(v) => v,
         Err(e) => return error(e),
     };
     let mut out = String::from("[");
-    for p in doc.diff(&before, &after) {
+    for p in doc.diff(before, after) {
         patch(&mut out, &p);
         out.push(' ');
     }

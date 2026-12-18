@@ -252,12 +252,30 @@
 (declare initialize!)
 
 
+(defn- author-option
+  [opts allowed]
+  (when-not (and (map? opts) (every? allowed (clojure.core/keys opts)))
+    (fail "Invalid document options" {:options opts}))
+  (let [author (:author opts)]
+    (when-not (or (nil? author) (bytes? author))
+      (fail "Author must be bytes or nil" {}))
+    author))
+
+
 (defn create
-  "Create a fresh replica, optionally initializing its root from a MapValue.
-  :default-expand (default :after) and :per-mark-expand apply to all new rich text."
+  "Create a fresh replica. Pass {:author bytes} for fixed local attribution,
+  or a MapValue and optional options including :author, :default-expand
+  (default :after) and :per-mark-expand. Attribution includes the initial change."
   ([] (new-doc (Bindings/AMcreate ffi/null)))
-  ([value] (create value {}))
-  ([value opts] (initialize! (create) value opts)))
+  ([value-or-opts]
+   (if (and (map? value-or-opts) (contains? value-or-opts :author))
+     (let [author (author-option value-or-opts #{:author})]
+       (with-open [arena (Arena/ofConfined)]
+         (new-doc (Bindings/AMrCreate (ffi/span arena author)))))
+     (create value-or-opts {})))
+  ([value opts]
+   (let [author (author-option opts #{:author :default-expand :per-mark-expand})]
+     (initialize! (create {:author author}) value (dissoc opts :author)))))
 
 
 (defn saved-document
@@ -281,11 +299,16 @@
 
 (defn load
   "Load Automerge bytes or a SavedDocument into an independent live document
-  with a fresh actor ID. Automerge validates the encoded contents when loading."
-  [data]
-  (document-data! data)
-  (with-open [arena (Arena/ofConfined)]
-    (new-doc (Bindings/AMload (ffi/buffer arena data) (ffi/byte-size data)))))
+  with a fresh actor ID. Options select a fixed local :author (bytes) and
+  :write-frontier (as in view-point). Defaults to anonymous and unmasked."
+  ([data] (load data {}))
+  ([data opts]
+   (document-data! data)
+   (let [author (author-option opts #{:author :write-frontier})
+         frontier (when (contains? opts :write-frontier) (input/frontier (:write-frontier opts)))]
+     (with-open [arena (Arena/ofConfined)]
+       (new-doc (Bindings/AMrLoad (ffi/buffer arena data) (ffi/byte-size data)
+                  (ffi/span arena author) (ffi/span arena frontier)))))))
 
 
 (defn save
@@ -351,17 +374,29 @@
             #(ffi/hex-string (ffi/item-bytes arena % Bindings/AMitemToChangeHash))))))))
 
 
+(defn- fork-with
+  [doc at opts]
+  (let [author (author-option opts #{:author})]
+    (document-op doc
+      (fn [^Document doc]
+        (with-open [arena (Arena/ofConfined)]
+          (new-doc (Bindings/AMrFork (.-pointer doc) (ffi/span arena at) (ffi/span arena author))))))))
+
+
 (defn fork
-  "Fork into an independent document with a fresh actor ID. Optionally fork at
-  a vector of heads. An empty vector selects the empty document history."
+  "Make an independent writable replica with a fresh actor ID. A full fork
+  inherits the local author. Pass {:author bytes} to switch or {:author nil}
+  for an anonymous fork. A historical fork takes heads or a view point, and
+  starts anonymous unless given a third argument {:author bytes}. [] selects
+  empty history. Bare heads follow the source's current write frontier."
   ([doc]
    (document-op doc #(new-doc (Bindings/AMfork (.-pointer ^Document %) ffi/null))))
-  ([doc at-heads]
-   (document-op doc
-     (fn [^Document doc]
-       (if (empty? at-heads)
-         (create)
-         (ffi/with-heads at-heads #(new-doc (Bindings/AMfork (.-pointer doc) %))))))))
+  ([doc at-or-opts]
+   (if (and (map? at-or-opts) (contains? at-or-opts :author))
+     (fork-with doc nil at-or-opts)
+     (fork doc at-or-opts {})))
+  ([doc at opts]
+   (fork-with doc (input/view-point at) opts)))
 
 
 (defn merge!
@@ -1053,16 +1088,59 @@
   (on-doc doc #(optional-bytes (Bindings/AMrAuthor (.-pointer ^Document %)))))
 
 
-(defn set-author!
-  "Set the author bytes for subsequent local changes, or nil to clear them.
-  Automerge manages actor rotation when the author changes. Returns doc."
-  [doc value]
-  (when-not (or (nil? value) (bytes? value)) (fail "Author must be bytes or nil" {}))
+(defn- with-author
+  [doc author f]
+  (when-not (bytes? author) (fail "Expected author bytes" {}))
   (document-op doc
     (fn [^Document doc]
       (with-open [arena (Arena/ofConfined)]
-        (ffi/discard! (Bindings/AMrSetAuthor (.-pointer doc) (ffi/span arena value))))))
+        (f (.-pointer doc) (ffi/span arena author))))))
+
+
+(defn mask-author!
+  "Hide this author's changes after the given heads locally. [] hides all.
+  Boundary heads may arrive later. Hidden changes still save and sync. Returns doc."
+  [doc author heads]
+  (when-not (or (sequential? heads) (set? heads)) (fail "Expected boundary heads" {}))
+  (with-author doc author
+    (fn [ptr id]
+      (ffi/with-heads heads #(ffi/discard! (Bindings/AMrMaskAuthor ptr id %)))))
   doc)
+
+
+(defn reveal-author!
+  "Remove the local visibility limit for this author. Returns doc."
+  [doc author]
+  (with-author doc author #(ffi/discard! (Bindings/AMrRevealAuthor %1 %2)))
+  doc)
+
+
+(defn author-masked?
+  "True if the given author bytes have a local visibility limit."
+  [doc author]
+  (with-author doc author Bindings/AMrIsAuthorMasked))
+
+
+(defn- read-point
+  [doc at]
+  (document-op doc
+    (fn [^Document doc]
+      (with-open [arena (Arena/ofConfined)]
+        (structured-result (Bindings/AMrViewPoint (.-pointer doc) (ffi/span arena at)))))))
+
+
+(defn view-point
+  "Atomically capture {:heads [...] :write-frontier {author-hex [heads ...]}}.
+  This detached map pins local visibility for later fork and diff calls."
+  [doc]
+  (read-point doc nil))
+
+
+(defn view-at
+  "Resolve heads or a view point against this document. Omitted :write-frontier
+  uses current visibility. An explicit frontier, including {}, stays fixed."
+  [doc at]
+  (read-point doc (input/view-point at)))
 
 
 (defn change-info
@@ -1135,20 +1213,22 @@
         {:from from :heads (heads doc) :changes (changes-since doc from)}))))
 
 
+(defn- diff-points
+  [doc before after]
+  (document-op doc
+    (fn [^Document doc]
+      (with-open [arena (Arena/ofConfined)]
+        (structured-result (Bindings/AMrDiff (.-pointer doc)
+                             (ffi/span arena before) (ffi/span arena after)))))))
+
+
 (defn diff
-  "Copy native patches between two explicit sets of heads. The two-argument
-  form compares before-heads to current heads under the document lock. [] denotes
-  empty history. Patches describe visible edits; transport :changes from
-  capture-delta to replicate history. Object references in patches are ID maps."
-  ([doc before-heads]
-   (document-op doc (fn [_] (diff doc before-heads (heads doc)))))
-  ([doc before-heads after-heads]
-   (document-op doc
-     (fn [^Document doc]
-       (ffi/with-heads before-heads
-         (fn [before]
-           (ffi/with-heads after-heads
-             #(structured-result (Bindings/AMrDiff (.-pointer doc) before %)))))))))
+  "Copy native patches between heads or view points. Bare heads use current
+  visibility, [] denotes empty history. Omit after to compare to the current
+  view under the same lock. Object references in patches are ID maps.
+  Patches describe visible edits. Use capture-delta to replicate history."
+  ([doc before] (diff-points doc (input/view-point before) nil))
+  ([doc before after] (diff-points doc (input/view-point before) (input/view-point after))))
 
 
 (defn block-at

@@ -1,11 +1,9 @@
-{:release "js/automerge-3.5.0"
- :commit "4d2a8f6bfecfb7f1e4fca126e6d2122ac526f903"
- :rust-core "0.12.0"
+{:release "js/automerge-3.6.0"
+ :commit "bc2d09ef52672fc7b1453d249c2995e9345ea381"
+ :rust-core "0.13.0"
  :c-api "0.2.2"
- :archive-url "https://api.github.com/repos/automerge/automerge/tarball/js/automerge-3.5.0"
- :archive-sha256 "5df598d387d94b605af43e0208ea2a1ce7f3535e274aa98a02c958ebc11cde0e"
- :patches [{:path "native/mark-index.patch"
-            :upstream-commit "ddbff535407e4d28cd2a82eaf6c6add08caa3bdd"}
-           {:path "native/reconciliation.patch"}]
+ :archive-url "https://api.github.com/repos/automerge/automerge/tarball/js/automerge-3.6.0"
+ :archive-sha256 "064d53f1a1bd7b1fc5d708ce7b00faa9c41a5fa8f60957eeb7b81dc0b2bae6a9"
+ :patches [{:path "native/reconciliation.patch"}]
  :rust-toolchain "1.90.0"
  :features "automerge/utf16-indexing"}

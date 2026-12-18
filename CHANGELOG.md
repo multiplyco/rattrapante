@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.0-SNAPSHOT — Unreleased
+
+- Upgrade to Automerge JS 3.6.0 / Rust core 0.13.0. Upstream now includes
+  [indexed UTF-16 marks](https://github.com/automerge/automerge/pull/1571) and
+  [list shortening](https://github.com/automerge/automerge/pull/1810). Keep the
+  two local fixes for overlapping marks and deleting multi-scalar graphemes.
+- **Breaking change.** Replace `set-author!` with the `:author` option on
+  `create`, `load` or `fork`. Historical authors remain intact.
+- Capture local visibility with `view-point` and `view-at`. Pass view points
+  or heads to `fork` and `diff`. Added `mask-author!`, `reveal-author!`,
+  `author-masked?` and the `:write-frontier` option on `load`.
+- Git dependency prep builds the host native library as well as Java support.
+  Run `bb native` and `bb java` after updating a source checkout.
+
 ## 0.2.0 — 2026-12-14
 
 - **Breaking API change.** Live map, list and text references own their

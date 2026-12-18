@@ -36,6 +36,26 @@ impl<'a> Input<'a> {
         self.take(n)
     }
 
+    fn heads(&mut self) -> Decoded<Vec<am::ChangeHash>> {
+        let mut heads = Vec::new();
+        for _ in 0..self.count()? {
+            heads.push(am::ChangeHash(self.take(32)?.try_into().unwrap()));
+        }
+        Ok(heads)
+    }
+
+    fn frontier(&mut self) -> Decoded<HashMap<am::Author<'static>, Vec<am::ChangeHash>>> {
+        let mut frontier = HashMap::new();
+        for _ in 0..self.count()? {
+            let author = am::Author::from(self.bytes()?.to_vec());
+            if frontier.insert(author, self.heads()?).is_some() {
+                return Err("Duplicate author in write frontier");
+            }
+        }
+        self.end()?;
+        Ok(frontier)
+    }
+
     fn string(&mut self) -> Decoded<&'a str> {
         std::str::from_utf8(self.bytes()?).map_err(|_| "Invalid UTF-8")
     }
@@ -134,6 +154,23 @@ impl<'a> Input<'a> {
         }
         self.end()?;
         Ok((config, spans))
+    }
+}
+
+pub(super) fn frontier(
+    data: &AMbyteSpan,
+) -> Decoded<HashMap<am::Author<'static>, Vec<am::ChangeHash>>> {
+    Input(data.into()).frontier()
+}
+
+pub(super) fn view_point(data: &AMbyteSpan) -> Decoded<am::ViewPoint> {
+    let mut input = Input(data.into());
+    let point = am::ViewPoint::new(input.heads()?);
+    // Omitted follows the document. An explicit zero count fixes an unmasked view.
+    if input.0.is_empty() {
+        Ok(point)
+    } else {
+        Ok(point.with_write_frontier(input.frontier()?.into()))
     }
 }
 

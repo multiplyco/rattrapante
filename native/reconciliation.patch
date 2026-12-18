@@ -1,7 +1,7 @@
 diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
 --- a/rust/automerge/src/text_diff.rs
 +++ b/rust/automerge/src/text_diff.rs
-@@ -170,8 +170,8 @@
+@@ -171,8 +171,8 @@
      new_spans: &[Span],
      config: &crate::marks::UpdateSpansConfig,
  ) -> Result<(), crate::AutomergeError> {
@@ -12,7 +12,7 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
      let mut idx = 0;
      for span in new_spans {
          match span {
-@@ -182,14 +182,7 @@
+@@ -183,14 +183,7 @@
                  let text_width = doc.text_encoding().width(text);
 
                  if let Some(mark_set) = marks {
@@ -28,13 +28,13 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
                  }
 
                  idx += text_width;
-@@ -197,17 +190,13 @@
+@@ -198,17 +191,13 @@
          }
      }
 
 -    // Get current marks on the text
 +    let new_marks: Vec<_> = acc.into_iter().collect();
-     let current_marks = doc.marks_for(text_obj, None)?;
+     let current_marks = doc.marks_for(text_obj, doc.read_current())?;
 
      // Determine which marks to remove (those not in the new set)
      let mut marks_to_remove = Vec::new();
@@ -48,18 +48,21 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
              marks_to_remove.push(mark);
          }
      }
-@@ -226,20 +215,14 @@
+@@ -227,23 +216,14 @@
      }
 
      // Add new marks that don't already exist
 -    for (mark_name, mark_value, start, end) in new_marks {
--        let already_exists = doc.marks_for(text_obj, None)?.iter().any(|m| {
--            m.name == mark_name && m.value == mark_value && m.start == start && m.end == end
--        });
+-        let already_exists = doc
+-            .marks_for(text_obj, doc.read_current())?
+-            .iter()
+-            .any(|m| {
+-                m.name == mark_name && m.value == mark_value && m.start == start && m.end == end
+-            });
 -
 -        if !already_exists {
 +    for mark in new_marks {
-+        if !doc.marks_for(text_obj, None)?.contains(&mark) {
++        if !doc.marks_for(text_obj, doc.read_current())?.contains(&mark) {
              let expand = config
                  .per_mark_expands
 -                .get(&mark_name)
@@ -72,14 +75,11 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
              tx.mark(doc, patch_log, text_obj, mark, expand)?;
          }
      }
-@@ -269,6 +252,21 @@
-             BlockOrGrapheme::Block(_) => 1,
-             BlockOrGrapheme::Grapheme(g) => encoding.width(g),
-         }
-+    }
-+}
-+
-+impl BlockDiffHook<'_> {
+@@ -276,6 +256,21 @@
+     }
+ }
+
++impl BlockDiffHook<'_, '_> {
 +    fn delete_grapheme(&mut self, text: &str) -> Result<(), crate::AutomergeError> {
 +        // A diff item can contain several scalar operations (CRLF, ZWJ, accents).
 +        let width = self.doc.text_encoding().width(text);
@@ -91,10 +91,13 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
 +            width as isize,
 +            "",
 +        )
-     }
- }
++    }
++}
++
+ impl myers::DiffHook for BlockDiffHook<'_, '_> {
+     type Error = crate::AutomergeError;
 
-@@ -299,9 +297,8 @@
+@@ -303,9 +298,8 @@
                      self.tx
                          .join_block(self.doc, self.patch_log, self.obj, self.idx)?;
                  }
@@ -106,7 +109,7 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
                  }
              }
          }
-@@ -390,9 +387,8 @@
+@@ -394,9 +388,8 @@
                              .join_block(self.doc, self.patch_log, self.obj, self.idx)?;
                          old_idx += 1;
                      }
@@ -118,7 +121,7 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
                          old_idx += 1;
                      }
                  },
-@@ -405,10 +401,9 @@
+@@ -409,10 +402,9 @@
                          old_idx += 1;
                          new_idx += 1;
                      }
@@ -131,7 +134,7 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
                              .splice_text(self.doc, self.patch_log, self.obj, self.idx, 0, g2)?;
                          self.idx += self.doc.text_encoding().width(g2);
                          old_idx += 1;
-@@ -423,9 +418,8 @@
+@@ -427,9 +419,8 @@
                          old_idx += 1;
                          new_idx += 1;
                      }
@@ -143,16 +146,3 @@ diff --git a/rust/automerge/src/text_diff.rs b/rust/automerge/src/text_diff.rs
                          split_block(self.doc, self.tx, self.patch_log, self.obj, self.idx, b2)?;
                          self.idx += 1;
                          old_idx += 1;
-diff --git a/rust/automerge/src/transaction/inner.rs b/rust/automerge/src/transaction/inner.rs
---- a/rust/automerge/src/transaction/inner.rs
-+++ b/rust/automerge/src/transaction/inner.rs
-@@ -1194,7 +1194,8 @@
-                 }
-             }
-         }
--        for i in (0..to_delete).rev() {
-+        let new_len = new_value.len();
-+        for i in (new_len..new_len + to_delete).rev() {
-             self.delete(doc, patch_log, list, Prop::Seq(i))?;
-         }
-         Ok(())

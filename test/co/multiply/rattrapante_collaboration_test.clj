@@ -28,7 +28,8 @@
       (r/put! tx "edits" (r/counter 0)))
     (let [baseline (r/heads seed)
           snapshot (r/save seed)
-          [alice bob model server-a server-b] (repeatedly 5 #(r/load snapshot))
+          [alice bob server-a server-b] (repeatedly 4 #(r/load snapshot))
+          model (r/load snapshot {:author (byte-array [1 2 3])})
           alice-connection (connection alice server-a)
           bob-connection (connection bob server-b)
           model-connection (connection model server-a)]
@@ -40,7 +41,6 @@
         (r/put! tx "reviewed" true)
         (r/mark! tx (r/get tx "body") 0 5 "strong" true)
         (r/increment! tx "edits" 1))
-      (r/set-author! model (byte-array [1 2 3]))
       (r/with-change [tx model]
         (r/update-text! tx (r/get tx "body") "hello universe")
         (r/increment! tx "edits" 1))
@@ -56,7 +56,7 @@
               feedback (:changes (r/capture-delta committed baseline))]
           (doseq [server [server-a server-b]] (r/apply-changes! server feedback))
           (run! exchange! [alice-connection bob-connection model-connection])
-          ;; The concurrent prefix falls inside the mark, as in Automerge JS 3.5.0.
+          ;; The concurrent prefix falls inside the mark.
           (is (= [{:start 0 :end 9 :name "strong" :value true}]
                  (r/marks (r/get committed "body"))))
           (doseq [replica [alice bob model server-a server-b]]
@@ -75,3 +75,26 @@
               (r/apply-changes! committed (:changes delta))
               (is (= (r/counter 4) (r/get committed "edits")))
               (is (= (set (r/heads bob)) (set (r/heads committed)))))))))))
+
+
+(deftest masks-are-local-even-when-the-boundary-arrives-later
+  (let [author (byte-array [42])
+        a (r/create {:author author})
+        b (r/create)
+        link (connection a b)]
+    (r/with-change [tx a] (r/put! tx "n" 1))
+    (exchange! link)
+    (r/with-change [tx a] (r/put! tx "n" 2))
+    (let [boundary (r/heads a)]
+      (r/mask-author! b author boundary)
+      (is (nil? (r/get b "n")))
+      (r/with-change [tx a] (r/put! tx "n" 3))
+      (exchange! link)
+      (is (= 2 (r/get b "n")))
+      (is (= 3 (r/get a "n") (r/get (r/load (r/save b)) "n")))
+      (is (= (r/heads a) (r/heads b)))
+      (is (= {"2a" boundary} (:write-frontier (r/view-point b))))
+      (is (not (r/author-masked? a author)))
+      (r/reveal-author! b author)
+      (is (= (r/view-point a) (r/view-point b)))
+      (is (= 3 (r/get b "n"))))))

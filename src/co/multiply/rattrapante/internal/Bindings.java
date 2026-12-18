@@ -845,6 +845,12 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
+    private static final MethodHandle H_AMrCreate = FFM.downcall("AMrCreate", FunctionDescriptor.of(ValueLayout.ADDRESS, FFM.SPAN));
+    public static MemorySegment AMrCreate(MemorySegment author) {
+        try { return (MemorySegment) H_AMrCreate.invokeExact(author); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
     private static final MethodHandle H_AMrCreateBlock = FFM.downcall("AMrCreateBlock", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, ValueLayout.JAVA_BOOLEAN, FFM.SPAN));
     public static MemorySegment AMrCreateBlock(MemorySegment doc, MemorySegment obj, long index, boolean replace, MemorySegment data) {
         try { return (MemorySegment) H_AMrCreateBlock.invokeExact(doc, obj, index, replace, data); }
@@ -863,9 +869,15 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
-    private static final MethodHandle H_AMrDiff = FFM.downcall("AMrDiff", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+    private static final MethodHandle H_AMrDiff = FFM.downcall("AMrDiff", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN, FFM.SPAN));
     public static MemorySegment AMrDiff(MemorySegment doc, MemorySegment before, MemorySegment after) {
         try { return (MemorySegment) H_AMrDiff.invokeExact(doc, before, after); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
+    private static final MethodHandle H_AMrFork = FFM.downcall("AMrFork", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN, FFM.SPAN));
+    public static MemorySegment AMrFork(MemorySegment doc, MemorySegment at, MemorySegment author) {
+        try { return (MemorySegment) H_AMrFork.invokeExact(doc, at, author); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
@@ -875,15 +887,33 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
+    private static final MethodHandle H_AMrIsAuthorMasked = FFM.downcall("AMrIsAuthorMasked", FunctionDescriptor.of(ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, FFM.SPAN));
+    public static boolean AMrIsAuthorMasked(MemorySegment doc, MemorySegment author) {
+        try { return (boolean) H_AMrIsAuthorMasked.invokeExact(doc, author); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
     private static final MethodHandle H_AMrJoinBlock = FFM.downcall("AMrJoinBlock", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
     public static MemorySegment AMrJoinBlock(MemorySegment doc, MemorySegment obj, long index) {
         try { return (MemorySegment) H_AMrJoinBlock.invokeExact(doc, obj, index); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
+    private static final MethodHandle H_AMrLoad = FFM.downcall("AMrLoad", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG, FFM.SPAN, FFM.SPAN));
+    public static MemorySegment AMrLoad(MemorySegment src, long count, MemorySegment author, MemorySegment frontier) {
+        try { return (MemorySegment) H_AMrLoad.invokeExact(src, count, author, frontier); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
     private static final MethodHandle H_AMrMarksAt = FFM.downcall("AMrMarksAt", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.JAVA_LONG));
     public static MemorySegment AMrMarksAt(MemorySegment doc, MemorySegment obj, long index) {
         try { return (MemorySegment) H_AMrMarksAt.invokeExact(doc, obj, index); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
+    private static final MethodHandle H_AMrMaskAuthor = FFM.downcall("AMrMaskAuthor", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN, ValueLayout.ADDRESS));
+    public static MemorySegment AMrMaskAuthor(MemorySegment doc, MemorySegment author, MemorySegment boundary) {
+        try { return (MemorySegment) H_AMrMaskAuthor.invokeExact(doc, author, boundary); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
@@ -899,9 +929,9 @@ public final class Bindings {
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
-    private static final MethodHandle H_AMrSetAuthor = FFM.downcall("AMrSetAuthor", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
-    public static MemorySegment AMrSetAuthor(MemorySegment doc, MemorySegment author) {
-        try { return (MemorySegment) H_AMrSetAuthor.invokeExact(doc, author); }
+    private static final MethodHandle H_AMrRevealAuthor = FFM.downcall("AMrRevealAuthor", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
+    public static MemorySegment AMrRevealAuthor(MemorySegment doc, MemorySegment author) {
+        try { return (MemorySegment) H_AMrRevealAuthor.invokeExact(doc, author); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
@@ -932,6 +962,12 @@ public final class Bindings {
     private static final MethodHandle H_AMrUpdateText = FFM.downcall("AMrUpdateText", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
     public static MemorySegment AMrUpdateText(MemorySegment doc, MemorySegment obj, MemorySegment text) {
         try { return (MemorySegment) H_AMrUpdateText.invokeExact(doc, obj, text); }
+        catch (Throwable t) { throw FFM.failure(t); }
+    }
+
+    private static final MethodHandle H_AMrViewPoint = FFM.downcall("AMrViewPoint", FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS, FFM.SPAN));
+    public static MemorySegment AMrViewPoint(MemorySegment doc, MemorySegment at) {
+        try { return (MemorySegment) H_AMrViewPoint.invokeExact(doc, at); }
         catch (Throwable t) { throw FFM.failure(t); }
     }
 
