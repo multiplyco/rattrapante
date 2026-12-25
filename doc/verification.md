@@ -376,3 +376,27 @@ macOS ARM64. The JAR passed the same suite on Linux ARM64 and emulated
 Linux x86-64 with the JVM settings above. `bb bindings` generated 195 exact
 downcalls. Build, JS interop, lint, formatting, reflection and version
 checks passed.
+
+## Rust 1.101.0 toolchain — 2026-12-25
+
+Moved the native build from Rust 1.90.0 to 1.101.0. The Automerge source,
+patches, Cargo lockfile and bridge are unchanged. No 1.101 Docker image had
+been published, so the Linux build keeps its `rust:1.90.0-slim-bookworm`
+digests and installs the pinned toolchain in the container.
+
+| Run | Result |
+| --- | --- |
+| Source tree, macOS ARM64, Corretto 27 | 85 tests, 1,162 assertions, zero failures |
+| Source tree, Linux ARM64, Temurin 25 in Docker | 85 tests, 1,162 assertions, zero failures |
+| Source tree, Linux x86-64, Temurin 25 under Docker emulation on ARM64 | 85 tests, 1,162 assertions, zero failures |
+
+Both Linux libraries still need glibc 2.34. On macOS, the generated C header
+and the 195 exported symbols are identical between the two toolchains, and the
+binding generator reproduced the checked-in stubs. JS 3.6.0 interop, lint,
+formatting, reflection and version checks passed. The compiler reports 26 new
+lint warnings in upstream crates and none in the bridge.
+
+Local `script/bench.clj` medians for load, apply and save, from three alternating
+runs per toolchain on a busy macOS ARM64 machine with a 128–512 MiB heap:
+`note` took 11.7 ms on 1.90.0 and 10.3 ms on 1.101.0, and `history` took
+24.6 ms and 22.9 ms. No release JAR was built or published.

@@ -5,5 +5,5 @@
  :archive-url "https://api.github.com/repos/automerge/automerge/tarball/js/automerge-3.6.0"
  :archive-sha256 "064d53f1a1bd7b1fc5d708ce7b00faa9c41a5fa8f60957eeb7b81dc0b2bae6a9"
  :patches [{:path "native/reconciliation.patch"}]
- :rust-toolchain "1.90.0"
+ :rust-toolchain "1.101.0"
  :features "automerge/utf16-indexing"}

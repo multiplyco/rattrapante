@@ -22,7 +22,8 @@
 
 (def linux-images
   "rust:1.90.0-slim-bookworm, each architecture's image: Debian 12, so the library
-   needs no glibc newer than its 2.36 (its symbols currently need 2.34)."
+   needs no glibc newer than its 2.36 (its symbols currently need 2.34). The image
+   supplies rustup and the C toolchain; the build installs native.edn's Rust in it."
   {"x86_64"  {:platform "linux/amd64"
               :image    "rust@sha256:4f572135209e89d488fadb81d8a07309857f9b9c5280b54c85a44b71629e8cca"}
    "aarch64" {:platform "linux/arm64"
@@ -121,7 +122,8 @@
       "-e" "CARGO_TARGET_DIR=/target"
       "-e" "CBINDGEN_TARGET_DIR=/out"
       image "sh" "-euc"
-      (str "cargo +" rust-toolchain " rustc --manifest-path /src/rust/Cargo.toml --package automerge-c"
+      (str "rustup toolchain install " rust-toolchain " --profile minimal --no-self-update\n"
+        "cargo +" rust-toolchain " rustc --manifest-path /src/rust/Cargo.toml --package automerge-c"
         " --release --locked --features " features " --crate-type cdylib\n"
         "cc -std=c11 -fsyntax-only -I /out /abi.c\n"
         "cp /target/release/libautomerge_core.so /out/\n"

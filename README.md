@@ -21,7 +21,7 @@ and tar. `bb bindings` regenerates the checked-in Java bindings using Babashka;
 Node/npm are needed only for the optional JavaScript interoperability check.
 
 ```sh
-rustup toolchain install 1.90.0 --profile minimal
+rustup toolchain install 1.101.0 --profile minimal
 bb native
 bb java
 bb test
@@ -60,8 +60,8 @@ are ignored by Git. Meld is not a dependency.
 The release JAR supports **macOS ARM64** and **Linux x86-64/ARM64** (glibc 2.34
 or newer), and extracts its native binary when loaded. `bb native` builds this
 machine's binary; `bb native:linux` builds both Linux binaries in Docker, in
-pinned `rust:1.90.0-slim-bookworm` images, with Cargo's registry and target
-directories kept in Docker volumes. `bb build` builds all three and refuses to
+pinned `rust:1.90.0-slim-bookworm` images that install the pinned Rust 1.101.0
+toolchain, with Cargo's registry and target directories kept in Docker volumes. `bb build` builds all three and refuses to
 produce a JAR missing any of them, so releases are built on an Apple silicon Mac
 with Docker. The build recipe also recognizes Windows x86-64/ARM64, untested.
 

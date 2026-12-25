@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The native libraries build with Rust 1.101.0 instead of 1.90.0. Run
+  `rustup toolchain install 1.101.0 --profile minimal` before `bb native`
+  or preparing a Git dependency. The C API and Java bindings are unchanged.
+
 ## 0.3.0 — 2026-12-18
 
 - Upgraded to Automerge JS 3.6.0 / Rust core 0.13.0. Upstream now includes
